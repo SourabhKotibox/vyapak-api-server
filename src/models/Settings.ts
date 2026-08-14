@@ -141,9 +141,9 @@ const SettingsSchema = new Schema<ISettings>(
     instagramUrl: { type: String, default: '' },
     youtubeUrl: { type: String, default: '' },
     // Branding
-    logoUrl: { type: String, default: 'https://i.imgur.com/45cG5Kc.png' },
-    darkLogoUrl: { type: String, default: 'https://i.imgur.com/45cG5Kc.png' },
-    lightLogoUrl: { type: String, default: 'https://i.imgur.com/45cG5Kc.png' },
+    logoUrl: { type: String, default: '' },
+    darkLogoUrl: { type: String, default: '' },
+    lightLogoUrl: { type: String, default: '' },
     faviconUrl: { type: String, default: '' },
     logoStyle: { type: String, enum: ['icon', 'fill'], default: 'fill' },
     loginTitle: { type: String, default: 'Welcome Back' },
