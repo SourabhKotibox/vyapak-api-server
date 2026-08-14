@@ -14,7 +14,8 @@ const __dirname = path.dirname(__filename);
 
 const fastify = Fastify({
   logger: true,
-  bodyLimit: 2000 * 1024 * 1024 // 2GB
+  bodyLimit: 2000 * 1024 * 1024, // 2GB
+  trustProxy: true
 });
 
 // Register request context lifecycle hook
