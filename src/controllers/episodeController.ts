@@ -248,10 +248,12 @@ export const getSeasons = async (request: FastifyRequest, reply: FastifyReply) =
 
     const seasons = await EpisodeModel.aggregate([
       { $match: matchFilter },
+      { $sort: { contentId: 1, season: 1, episode: 1 } },
       {
         $group: {
           _id: { contentId: '$contentId', season: '$season' },
           episodeCount: { $sum: 1 },
+          thumbnail: { $first: '$thumbnail' },
         },
       },
       {
@@ -273,7 +275,7 @@ export const getSeasons = async (request: FastifyRequest, reply: FastifyReply) =
           season: '$_id.season',
           episodeCount: 1,
           showName: '$content.title',
-          thumbnail: '$content.thumbnail',
+          thumbnail: 1,
           status: '$content.status',
         },
       },

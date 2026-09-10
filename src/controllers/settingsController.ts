@@ -31,9 +31,16 @@ export const getSettings = async (request: FastifyRequest, reply: FastifyReply) 
     }
 
     if (isAdmin) {
+      const adminSettings = settings.toObject ? settings.toObject() : { ...settings };
+      if (adminSettings.awsSecretAccessKey) {
+        adminSettings.awsSecretAccessKey = '********';
+      }
+      if (adminSettings.digitalOceanSecretKey) {
+        adminSettings.digitalOceanSecretKey = '********';
+      }
       return reply.send({
         success: true,
-        data: settings
+        data: adminSettings
       });
     } else {
       // Filter out sensitive fields for public settings
@@ -41,6 +48,7 @@ export const getSettings = async (request: FastifyRequest, reply: FastifyReply) 
       const sensitiveFields = [
         'mailEmail', 'mailDriver', 'mailHost', 'mailPort', 'mailEncryption', 'mailUsername', 'mailPassword', 'mailFrom', 'mailFromName',
         'awsAccessKeyId', 'awsSecretAccessKey', 'awsRegion', 'awsBucket', 'awsPathStyleEndpoint', 'bunnyStorageZone', 'bunnyAccessKey',
+        'digitalOceanAccessKey', 'digitalOceanSecretKey',
         'fcmServerKey', 'fcmSenderId', 'firebaseApiKey', 'firebaseProjectId', 'firebaseAppId'
       ];
       for (const field of sensitiveFields) {
@@ -60,6 +68,15 @@ export const getSettings = async (request: FastifyRequest, reply: FastifyReply) 
 export const updateSettings = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
     const body = request.body as Record<string, any>;
+    
+    // Prevent overwriting the secret key if it is masked
+    if (body.awsSecretAccessKey === '********') {
+      delete body.awsSecretAccessKey;
+    }
+    if (body.digitalOceanSecretKey === '********') {
+      delete body.digitalOceanSecretKey;
+    }
+    
     const settings = await SettingsModel.findOneAndUpdate(
       {},
       { $set: body },
@@ -168,5 +185,91 @@ export const testEmail = async (request: FastifyRequest, reply: FastifyReply) =>
   } catch (error: any) {
     console.error(error);
     return reply.status(500).send({ success: false, error: error.message });
+  }
+};
+
+export const testS3Connection = async (request: FastifyRequest, reply: FastifyReply) => {
+  try {
+    const { S3Client, ListObjectsV2Command } = await import('@aws-sdk/client-s3');
+    const { getS3Settings } = await import('../lib/s3');
+    
+    // First, verify settings via the s3 helper
+    const settings = await getS3Settings();
+    if (!settings.accessKeyId || !settings.secretAccessKey || !settings.bucket) {
+      return reply.status(400).send({
+        success: false,
+        error: 'S3 connection failed. Missing required AWS credentials (Access Key, Secret Key, or Bucket).'
+      });
+    }
+
+    const s3Client = new S3Client({
+      region: settings.region || 'us-east-1',
+      credentials: {
+        accessKeyId: settings.accessKeyId,
+        secretAccessKey: settings.secretAccessKey,
+      },
+      ...(settings.pathStyle && { forcePathStyle: true })
+    });
+
+    // Test connection by listing objects (max 1 to keep it fast)
+    const command = new ListObjectsV2Command({
+      Bucket: settings.bucket,
+      MaxKeys: 1
+    });
+
+    await s3Client.send(command);
+
+    return reply.send({ success: true, message: 'AWS S3 connection successful!' });
+  } catch (error: any) {
+    console.error('S3 Connection Test Error:', error);
+    return reply.status(400).send({
+      success: false,
+      error: `S3 connection failed: ${error.message || 'Check your credentials and bucket name.'}`
+    });
+  }
+};
+
+export const testDigitalOceanConnection = async (request: FastifyRequest, reply: FastifyReply) => {
+  try {
+    const { S3Client, ListObjectsV2Command } = await import('@aws-sdk/client-s3');
+    const settings = await SettingsModel.findOne().lean();
+    
+    const accessKey = settings?.digitalOceanAccessKey || process.env.DO_SPACES_KEY;
+    const secretKey = settings?.digitalOceanSecretKey || process.env.DO_SPACES_SECRET;
+    const endpointUrl = settings?.digitalOceanEndpoint || process.env.DO_SPACES_ENDPOINT;
+    const region = settings?.digitalOceanRegion || process.env.DO_SPACES_REGION || 'nyc3';
+    const bucket = settings?.digitalOceanSpace || process.env.DO_SPACES_BUCKET;
+
+    if (!accessKey || !secretKey || !bucket || !endpointUrl) {
+      return reply.status(400).send({
+        success: false,
+        error: 'DigitalOcean Spaces is not configured.'
+      });
+    }
+
+    const s3Client = new S3Client({
+      region: region,
+      endpoint: endpointUrl,
+      credentials: {
+        accessKeyId: accessKey,
+        secretAccessKey: secretKey,
+      }
+    });
+
+    // Test connection by listing objects (max 1 to keep it fast)
+    const command = new ListObjectsV2Command({
+      Bucket: bucket,
+      MaxKeys: 1
+    });
+
+    await s3Client.send(command);
+
+    return reply.send({ success: true, message: 'DigitalOcean Spaces connection successful!' });
+  } catch (error: any) {
+    console.error('DO Spaces Connection Test Error:', error);
+    return reply.status(400).send({
+      success: false,
+      error: `DigitalOcean connection failed: ${error.message || 'Check your credentials and space name.'}`
+    });
   }
 };

@@ -15,6 +15,8 @@ export interface ISettings extends Document {
   logoUrl: string;
   darkLogoUrl: string;
   lightLogoUrl: string;
+  darkLogoWidth: number;
+  lightLogoWidth: number;
   faviconUrl: string;
   logoStyle: 'icon' | 'fill';
   loginTitle: string;
@@ -31,7 +33,7 @@ export interface ISettings extends Document {
   mailFrom: string;
   mailFromName: string;
   // Storage
-  storageDriver: 'local' | 's3' | 'bunny';
+  storageDriver: 'local' | 's3' | 'digitalocean' | 'bunny';
   awsAccessKeyId: string;
   awsSecretAccessKey: string;
   awsRegion: string;
@@ -40,6 +42,11 @@ export interface ISettings extends Document {
   bunnyStorageZone: string;
   bunnyAccessKey: string;
   bunnyCdnUrl: string;
+  digitalOceanSpace: string;
+  digitalOceanRegion: string;
+  digitalOceanEndpoint: string;
+  digitalOceanAccessKey: string;
+  digitalOceanSecretKey: string;
   // Customization
   primaryColor: string;
   colorTheme: string;
@@ -144,6 +151,8 @@ const SettingsSchema = new Schema<ISettings>(
     logoUrl: { type: String, default: '' },
     darkLogoUrl: { type: String, default: '' },
     lightLogoUrl: { type: String, default: '' },
+    darkLogoWidth: { type: Number, default: 180, min: 40, max: 600 },
+    lightLogoWidth: { type: Number, default: 180, min: 40, max: 600 },
     faviconUrl: { type: String, default: '' },
     logoStyle: { type: String, enum: ['icon', 'fill'], default: 'fill' },
     loginTitle: { type: String, default: 'Welcome Back' },
@@ -160,7 +169,7 @@ const SettingsSchema = new Schema<ISettings>(
     mailFrom: { type: String, default: 'info@vyzpak.com' },
     mailFromName: { type: String, default: 'Vyzpak' },
     // Storage
-    storageDriver: { type: String, enum: ['local', 's3', 'bunny'], default: 'local' },
+    storageDriver: { type: String, enum: ['local', 's3', 'digitalocean', 'bunny'], default: 'local' },
     awsAccessKeyId: { type: String, default: '' },
     awsSecretAccessKey: { type: String, default: '' },
     awsRegion: { type: String, default: '' },
@@ -169,6 +178,11 @@ const SettingsSchema = new Schema<ISettings>(
     bunnyStorageZone: { type: String, default: '' },
     bunnyAccessKey: { type: String, default: '' },
     bunnyCdnUrl: { type: String, default: '' },
+    digitalOceanSpace: { type: String, default: '' },
+    digitalOceanRegion: { type: String, default: '' },
+    digitalOceanEndpoint: { type: String, default: '' },
+    digitalOceanAccessKey: { type: String, default: '' },
+    digitalOceanSecretKey: { type: String, default: '' },
     // Customization
     primaryColor: { type: String, default: '#E1BA53' },
     colorTheme: { type: String, default: 'blue-green' },

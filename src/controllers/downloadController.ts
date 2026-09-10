@@ -40,6 +40,8 @@ const toAbsoluteUrl = (
   return `${baseUrl}${relPath}`;
 };
 
+import { getPlanDownloadAllowed } from '../lib/planUtils';
+
 export const requestDownload = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
     const userPayload = (request as any).user;
@@ -50,15 +52,15 @@ export const requestDownload = async (request: FastifyRequest, reply: FastifyRep
     // Cast userId string to ObjectId for all DB queries
     const userObjectId = new mongoose.Types.ObjectId(userId);
 
-    // Check user subscription status
-    const user = await UserModel.findById(userObjectId).select('subscriptionStatus subscriptionExpiry').lean();
+    // Check user subscription status & plan limits
+    const user = await UserModel.findById(userObjectId).select('subscriptionPlan subscriptionPlanId subscriptionStatus subscriptionExpiry').lean();
     if (!user) {
       return reply.status(404).send({ success: false, message: 'User not found' });
     }
 
-    const isActive = user.subscriptionStatus === 'active' && (!user.subscriptionExpiry || user.subscriptionExpiry > new Date());
-    if (!isActive) {
-      return reply.status(403).send({ success: false, message: 'Active subscription required to download content.' });
+    const canDownload = await getPlanDownloadAllowed(user);
+    if (!canDownload) {
+      return reply.status(403).send({ success: false, message: 'Your active subscription plan does not permit downloading content.' });
     }
 
     const { contentId, episodeId, contentType } = request.body as {
@@ -138,6 +140,10 @@ export const requestDownload = async (request: FastifyRequest, reply: FastifyRep
 
       if (!episode || episode.processingStatus !== 'ready') {
         return reply.status(404).send({ success: false, message: 'Episode not found or not ready' });
+      }
+
+      if (episode.downloadAllowed === false) {
+        return reply.status(403).send({ success: false, message: 'Downloading is disabled for this episode.' });
       }
 
       if (!drama.downloadAllowed) {
@@ -242,7 +248,7 @@ export const getDownloadList = async (request: FastifyRequest, reply: FastifyRep
           ContentModel.findById(dl.contentId).lean(),
           EpisodeModel.findById(dl.episodeId).lean()
         ]);
-        if (drama && drama.status === 'published' && episode && episode.processingStatus === 'ready') {
+        if (drama && drama.status === 'published' && episode && episode.processingStatus === 'ready' && episode.downloadAllowed !== false) {
           title = episode.title;
           parentTitle = drama.title;
           thumbnail = toAbsoluteUrl(request, episode.thumbnail || drama.thumbnail || '', s3Active, s3BaseUrl) || '';

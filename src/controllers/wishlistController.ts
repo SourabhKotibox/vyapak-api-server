@@ -23,6 +23,10 @@ export const toggleWishlist = async (request: FastifyRequest, reply: FastifyRepl
       return reply.status(400).send({ success: false, message: 'type or contentType is required' });
     }
 
+    if (!mongoose.Types.ObjectId.isValid(contentId)) {
+      return reply.status(400).send({ success: false, message: 'Invalid contentId' });
+    }
+
     const isMovie = rawType === 'movie';
     const contentModelType = isMovie ? 'Movie' : 'Content';
 
@@ -79,6 +83,13 @@ export const toggleWishlist = async (request: FastifyRequest, reply: FastifyRepl
       });
     }
   } catch (error: any) {
+    if (error?.code === 11000) {
+      return reply.send({
+        success: true,
+        message: 'Already in wishlist',
+        isWishlisted: true,
+      });
+    }
     logger.error({ error }, 'Error toggling wishlist');
     return reply.status(500).send({ success: false, message: 'Internal server error', error: error.message });
   }

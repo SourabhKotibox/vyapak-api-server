@@ -18,7 +18,7 @@ const UserWishlistSchema = new Schema<IUserWishlist>(
   { timestamps: true }
 );
 
-// Unique constraint: one wishlist item per user per content
-UserWishlistSchema.index({ userId: 1, contentId: 1 }, { unique: true });
+// Keep wishlist entries unique per OTT profile, not just per user.
+UserWishlistSchema.index({ userId: 1, contentId: 1, profileId: 1 }, { unique: true });
 
 export const UserWishlistModel = mongoose.model<IUserWishlist>('UserWishlist', UserWishlistSchema);

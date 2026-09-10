@@ -33,6 +33,9 @@ const toAbsoluteUrl = (
   return `${baseUrl}${relPath}`;
 };
 
+import { UserModel } from '../models/User';
+import { getPlanDownloadAllowed } from '../lib/planUtils';
+
 // POST /api/web/download
 export const webRequestDownload = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
@@ -46,6 +49,16 @@ export const webRequestDownload = async (request: FastifyRequest, reply: Fastify
       return reply.status(401).send({ success: false, message: 'Invalid user token' });
     }
     const userObjectId = new mongoose.Types.ObjectId(userId);
+
+    const user = await UserModel.findById(userObjectId).select('subscriptionPlan subscriptionPlanId subscriptionStatus subscriptionExpiry').lean();
+    if (!user) {
+      return reply.status(404).send({ success: false, message: 'User not found' });
+    }
+
+    const canDownload = await getPlanDownloadAllowed(user);
+    if (!canDownload) {
+      return reply.status(403).send({ success: false, message: 'Your active subscription plan does not permit downloading content.' });
+    }
 
     const { contentId, episodeId, contentType, profileId } = (request.body || {}) as {
       contentId: string;
@@ -85,8 +98,8 @@ export const webRequestDownload = async (request: FastifyRequest, reply: Fastify
       contentModelType = 'Movie';
 
       downloadDoc = await UserDownloadModel.findOneAndUpdate(
-        { userId: userObjectId, contentId, episodeId: null, profileId: profileId || null },
-        { $setOnInsert: { contentModelType } },
+        { userId: userObjectId, contentId, episodeId: null },
+        { $set: { profileId: profileId || null }, $setOnInsert: { contentModelType } },
         { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
       );
     } else {
@@ -105,6 +118,9 @@ export const webRequestDownload = async (request: FastifyRequest, reply: Fastify
       if (!episode || episode.processingStatus !== 'ready') {
         return reply.status(404).send({ success: false, message: 'Episode not found or not ready' });
       }
+      if (episode.downloadAllowed === false) {
+        return reply.status(403).send({ success: false, message: 'Downloading is disabled for this episode.' });
+      }
 
       title = episode.title;
       parentTitle = content.title;
@@ -114,8 +130,8 @@ export const webRequestDownload = async (request: FastifyRequest, reply: Fastify
       contentModelType = 'Content';
 
       downloadDoc = await UserDownloadModel.findOneAndUpdate(
-        { userId: userObjectId, contentId, episodeId, profileId: profileId || null },
-        { $setOnInsert: { contentModelType } },
+        { userId: userObjectId, contentId, episodeId },
+        { $set: { profileId: profileId || null }, $setOnInsert: { contentModelType } },
         { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
       );
     }
@@ -189,7 +205,7 @@ export const webGetDownloads = async (request: FastifyRequest, reply: FastifyRep
           ContentModel.findById(dl.contentId).lean(),
           dl.episodeId ? EpisodeModel.findById(dl.episodeId).lean() : Promise.resolve(null),
         ]);
-        if (!content || content.status !== 'published' || !episode || episode.processingStatus !== 'ready') continue;
+        if (!content || content.status !== 'published' || !episode || episode.processingStatus !== 'ready' || episode.downloadAllowed === false) continue;
         result.push({
           id: dl._id.toString(),
           contentId: dl.contentId.toString(),

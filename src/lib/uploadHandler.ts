@@ -8,6 +8,8 @@ import { MediaFolderModel } from '../models/MediaFolder';
 import { Types } from 'mongoose';
 import { transcodeToHls } from './hlsTranscoder';
 import { logger } from './logger';
+import { isS3Configured, uploadToS3 } from './s3';
+import { isDOConfigured, uploadToDO } from './digitalocean';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -92,7 +94,7 @@ export interface UploadedFileInfo {
   fileSize: number;
   mimeType: string;
   uploadType: UploadType;
-  storageType?: 'local' | 's3';
+  storageType?: 'local' | 's3' | 'digitalocean';
   s3Key?: string;
 }
 
@@ -224,7 +226,7 @@ export const saveFileFromPart = async (
           fileSize: existingFile.fileSize,
           mimeType: existingFile.fileType,
           uploadType,
-          storageType: existingFile.storageType as 'local' | 's3',
+          storageType: existingFile.storageType as 'local' | 's3' | 'digitalocean',
           s3Key: existingFile.s3Key,
         });
       }
@@ -244,6 +246,36 @@ export const saveFileFromPart = async (
         storageType: 'local'
       };
 
+      const isVideo = isVideoFile(part.filename, part.mimetype || '');
+      const s3Active = await isS3Configured();
+      const doActive = await isDOConfigured();
+
+      if ((s3Active || doActive) && !isVideo) {
+        try {
+          const s3Key = relativeFilePath.replace(/\\/g, '/');
+          const fileBuffer = fs.readFileSync(fullFilePath);
+          let cloudUrl = '';
+          
+          if (doActive) {
+            cloudUrl = await uploadToDO(s3Key, fileBuffer, fileInfo.mimeType);
+            fileInfo.storageType = 'digitalocean';
+          } else {
+            cloudUrl = await uploadToS3(s3Key, fileBuffer, fileInfo.mimeType);
+            fileInfo.storageType = 's3';
+          }
+          
+          fileInfo.url = cloudUrl;
+          fileInfo.s3Key = s3Key;
+          
+          // Cleanup local file since we pushed it to Cloud Storage
+          if (fs.existsSync(fullFilePath)) {
+            fs.unlinkSync(fullFilePath);
+          }
+        } catch (err) {
+          logger.error({ err, fileName: part.filename }, 'Failed to upload non-video file to Cloud Storage. Falling back to local storage.');
+        }
+      }
+
       if (options?.trackInMediaLibrary !== false) {
         try {
           const mediaFile = await MediaFileModel.create({
@@ -251,17 +283,18 @@ export const saveFileFromPart = async (
             url: fileInfo.url,
             filePath: fileInfo.filePath,
             fileSize: stats.size,
-            fileType: part.mimetype || 'application/octet-stream',
+            fileType: fileInfo.mimeType,
             folder: resolvedFolderId ? new Types.ObjectId(resolvedFolderId) : undefined,
             source: options?.source || uploadType.toLowerCase(),
             sourceId: options?.sourceId ? new Types.ObjectId(options.sourceId) : undefined,
             contentHash,
             contentName: options?.contentName,
             contentType: options?.contentType,
-            storageType: 'local'
+            storageType: fileInfo.storageType,
+            s3Key: fileInfo.s3Key
           });
 
-          if (isVideoFile(part.filename, part.mimetype || '')) {
+          if (isVideo) {
             transcodeToHls(mediaFile._id.toString(), fullFilePath, baseUrl).catch(err => {
               logger.error({ err, mediaFileId: mediaFile._id }, 'Failed to transcode video to HLS (local)');
             });

@@ -88,6 +88,7 @@ export const getWebDetail = async (request: FastifyRequest, reply: FastifyReply)
       producer: item.producer || null,
       tags: item.tags || [],
       isLocked: item.planRequired !== 'free',
+      downloadAllowed: item.downloadAllowed !== false,
       planRequired: item.planRequired || 'free',
       episodeMeta: `HD • ${genreNames.join(', ')} • ${durationFormatted || 'N/A'}`,
       isExclusive: item.isExclusive || false,
@@ -98,7 +99,7 @@ export const getWebDetail = async (request: FastifyRequest, reply: FastifyReply)
 
     const episodes = await EpisodeModel.find({ contentId: item._id })
       .sort({ season: 1, episode: 1 })
-      .select('title description thumbnail hlsUrl sourceVideoUrl duration season episode isFree isLocked coinsRequired videoQualities')
+      .select('title description thumbnail hlsUrl sourceVideoUrl duration season episode isFree isLocked coinsRequired videoQualities downloadAllowed')
       .lean();
 
     const userCtx = requestContext.getStore()?.user;
@@ -152,6 +153,7 @@ export const getWebDetail = async (request: FastifyRequest, reply: FastifyReply)
         isFree: e.isFree,
         isLocked,
         isLockedForUser: !hasAccess,
+        downloadAllowed: e.downloadAllowed !== false,
         coinsRequired: e.coinsRequired || 0,
         videoSettings: epVideoSettings,
       };

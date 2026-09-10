@@ -132,6 +132,11 @@ export const updateSubscriptionPlan = async (request: FastifyRequest, reply: Fas
     const { id } = request.params as { id: string };
     const body = request.body as any;
 
+    const existingPlan = await SubscriptionPlanModel.findById(id);
+    if (!existingPlan) {
+      return reply.status(404).send({ success: false, error: 'Plan not found' });
+    }
+
     const updateData: any = {};
     if (body.name !== undefined) updateData.name = body.name;
     if (body.duration !== undefined) updateData.duration = body.duration;
@@ -142,9 +147,14 @@ export const updateSubscriptionPlan = async (request: FastifyRequest, reply: Fas
     if (body.description !== undefined) updateData.description = body.description;
     if (body.level !== undefined) updateData.level = parseInt(body.level, 10);
 
+    // Enforce Free plan is always active
+    const finalName = updateData.name !== undefined ? updateData.name : existingPlan.name;
+    if ((finalName || '').toLowerCase() === 'free') {
+      updateData.status = true;
+    }
+
     // Recalculate totalPrice if price or discount changes
     if (updateData.price !== undefined || updateData.discount !== undefined) {
-      const existingPlan = await SubscriptionPlanModel.findById(id);
       const currentPrice = updateData.price !== undefined ? updateData.price : existingPlan?.price;
       const currentDiscount = updateData.discount !== undefined ? updateData.discount : existingPlan?.discount;
       if (currentPrice !== undefined && currentDiscount !== undefined) {
@@ -187,11 +197,16 @@ export const updateSubscriptionPlan = async (request: FastifyRequest, reply: Fas
 export const deleteSubscriptionPlan = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
     const { id } = request.params as { id: string };
-    const plan = await SubscriptionPlanModel.findByIdAndDelete(id);
 
-    if (!plan) {
+    const existingPlan = await SubscriptionPlanModel.findById(id);
+    if (!existingPlan) {
       return reply.status(404).send({ success: false, error: 'Plan not found' });
     }
+    if ((existingPlan.name || '').toLowerCase() === 'free') {
+      return reply.status(400).send({ success: false, error: 'The Free plan cannot be deleted' });
+    }
+    await SubscriptionPlanModel.findByIdAndDelete(id);
+    await PlanLimitModel.deleteMany({ planId: id });
 
     return reply.send({
       success: true,
@@ -210,7 +225,18 @@ export const bulkDeleteSubscriptionPlans = async (request: FastifyRequest, reply
       return reply.status(400).send({ success: false, message: 'Invalid or empty ids array' });
     }
 
-    const result = await SubscriptionPlanModel.deleteMany({ _id: { $in: ids } });
+    const freePlan = await SubscriptionPlanModel.findOne({ name: { $regex: /^free$/i } }).lean();
+    let safeIds = ids;
+    if (freePlan && ids.includes(freePlan._id.toString())) {
+      safeIds = ids.filter(id => id !== freePlan._id.toString());
+    }
+
+    if (safeIds.length === 0) {
+      return reply.status(400).send({ success: false, message: 'No valid plans to delete. The Free plan cannot be deleted.' });
+    }
+
+    const result = await SubscriptionPlanModel.deleteMany({ _id: { $in: safeIds } });
+    await PlanLimitModel.deleteMany({ planId: { $in: safeIds } });
 
     return reply.send({
       success: true,

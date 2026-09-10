@@ -321,6 +321,9 @@ export const createRazorpayOrder = async (request: FastifyRequest, reply: Fastif
     if (!plan) {
       return reply.status(404).send({ success: false, error: 'Plan not found' });
     }
+    if (!plan.status) {
+      return reply.status(400).send({ success: false, error: 'Plan is currently unavailable for new subscriptions' });
+    }
 
     // Get settings
     const settings = await SettingsModel.findOne().lean();
@@ -429,6 +432,9 @@ export const verifyRazorpayPayment = async (request: FastifyRequest, reply: Fast
     const plan = await SubscriptionPlanModel.findById(planId).lean();
     if (!plan) {
       return reply.status(404).send({ success: false, error: 'Plan not found' });
+    }
+    if (!plan.status) {
+      return reply.status(400).send({ success: false, error: 'Plan is currently unavailable for new subscriptions' });
     }
 
     const body = {

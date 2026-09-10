@@ -18,6 +18,7 @@ import { ReviewModel } from '../models/Review';
 import { SubscriptionModel } from '../models/Subscription';
 import { logger } from '../lib/logger';
 import uploadHandler from '../lib/uploadHandler';
+import { getPlanDownloadAllowed } from '../lib/planUtils';
 
 // Optional user lookup helper
 const getOptionalUserToken = (request: FastifyRequest): string | null => {
@@ -131,6 +132,8 @@ export const getAppProfile = async (request: FastifyRequest, reply: FastifyReply
         const isActive = user.subscriptionStatus === 'active' && 
                          (!user.subscriptionExpiry || user.subscriptionExpiry > new Date());
 
+        const downloadAllowed = await getPlanDownloadAllowed(user);
+
         userProfile = {
           id: user._id.toString(),
           displayId,
@@ -142,6 +145,7 @@ export const getAppProfile = async (request: FastifyRequest, reply: FastifyReply
           subscriptionStatus: isActive ? 'active' : 'inactive',
           subscriptionPlan: isActive ? (user.subscriptionPlan || 'free') : 'free',
           profileLimitCount,
+          downloadAllowed,
           videoQuality: user.videoQuality || 'auto',
           preferredLanguage: user.preferredLanguage || 'Hindi',
           accessToken: getOptionalUserToken(request) || null,
@@ -170,7 +174,7 @@ export const getAppProfile = async (request: FastifyRequest, reply: FastifyReply
         const [movies, dramas, episodes] = await Promise.all([
           movieIds.length > 0 ? MovieModel.find({ _id: { $in: movieIds } }).select('title thumbnail duration year rating').lean() : Promise.resolve([]),
           contentIds.length > 0 ? ContentModel.find({ _id: { $in: contentIds } }).select('title thumbnail').lean() : Promise.resolve([]),
-          episodeIds.length > 0 ? EpisodeModel.find({ _id: { $in: episodeIds } }).select('title thumbnail duration season episode').lean() : Promise.resolve([])
+          episodeIds.length > 0 ? EpisodeModel.find({ _id: { $in: episodeIds }, downloadAllowed: { $ne: false } }).select('title thumbnail duration season episode downloadAllowed').lean() : Promise.resolve([])
         ]);
 
         const movieMap = new Map(movies.map(m => [m._id.toString(), m]));

@@ -21,7 +21,8 @@ const UserDownloadSchema = new Schema<IUserDownload>(
   { timestamps: true }
 );
 
-// Unique constraint: one active download record per user per content per episode (episodeId null = movie download)
-UserDownloadSchema.index({ userId: 1, contentId: 1, episodeId: 1 }, { unique: true });
+// Keep downloads separate per OTT profile. The legacy index omitted profileId and
+// caused profile-scoped upserts to fail with duplicate-key errors.
+UserDownloadSchema.index({ userId: 1, contentId: 1, episodeId: 1, profileId: 1 }, { unique: true });
 
 export const UserDownloadModel = mongoose.model<IUserDownload>('UserDownload', UserDownloadSchema);

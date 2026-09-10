@@ -13,6 +13,7 @@ import '../models/Actor';
 import '../models/Director';
 import { logger } from '../lib/logger';
 import { isS3Configured, getS3PublicUrl } from '../lib/s3';
+import { getPlanDownloadAllowed } from '../lib/planUtils';
 
 // Plan hierarchy
 const PLAN_LEVELS: Record<string, number> = {
@@ -193,6 +194,14 @@ export const getWatchData = async (request: FastifyRequest, reply: FastifyReply)
 
     // Cast userId to ObjectId once for ALL DB lookups
     const userObjectId = userId ? new mongoose.Types.ObjectId(userId) : null;
+    let planDownloadAllowed = false;
+
+    if (userObjectId) {
+      const userDoc = await UserModel.findById(userObjectId).select('subscriptionPlan subscriptionPlanId subscriptionStatus subscriptionExpiry').lean();
+      if (userDoc) {
+        planDownloadAllowed = await getPlanDownloadAllowed(userDoc);
+      }
+    }
 
     let requestedSeason = query.season ? Math.max(1, Number(query.season)) : null;
     let requestedEpisode = query.episode ? Math.max(1, Number(query.episode)) : null;
@@ -510,6 +519,7 @@ export const getWatchData = async (request: FastifyRequest, reply: FastifyReply)
         userAccess: {
           isLoggedIn: !!userId,
           userPlan,
+          downloadAllowed: planDownloadAllowed,
           canAccessCurrentEpisode: currentEpisode ? !currentEpisode.isLocked : false,
         },
       },

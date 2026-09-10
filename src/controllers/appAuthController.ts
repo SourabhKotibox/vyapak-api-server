@@ -10,6 +10,7 @@ import bcrypt from 'bcryptjs';
 import { sendTemplateEmail } from '../lib/email';
 import { SettingsModel } from '../models/Settings';
 import jwt from 'jsonwebtoken';
+import { getPlanDownloadAllowed } from '../lib/planUtils';
 
 const messageCentralService = new MessageCentralService();
 const STATIC_OTP = '1234';
@@ -195,6 +196,8 @@ export const verifyOtp = async (request: FastifyRequest, reply: FastifyReply) =>
       expiresIn: process.env.MOBILE_JWT_EXPIRES_IN || '7d',
     });
 
+    const downloadAllowed = await getPlanDownloadAllowed(userDoc);
+
     // Return full profile so the app can pre-fill name, email, avatar, subscription
     return reply.status(200).send({
       success: true,
@@ -209,6 +212,7 @@ export const verifyOtp = async (request: FastifyRequest, reply: FastifyReply) =>
       subscriptionPlan: userDoc.subscriptionPlan || 'free',
       subscriptionStatus: userDoc.subscriptionStatus || 'inactive',
       subscriptionExpiry: (userDoc as any).subscriptionExpiry || null,
+      downloadAllowed,
       expiresIn: 604800, // 7 days in seconds
     });
   } catch (error) {

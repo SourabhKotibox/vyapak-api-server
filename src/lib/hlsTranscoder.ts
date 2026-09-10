@@ -158,12 +158,75 @@ export const transcodeToHls = async (
     fs.writeFileSync(masterPlaylistPath, masterPlaylistContent);
 
     const relativeMasterPlaylistPath = `hls/${mediaFile._id.toString()}/index.m3u8`;
-    const masterPlaylistUrl = `${baseUrl}/uploads/${relativeMasterPlaylistPath}`;
+    let masterPlaylistUrl = `${baseUrl}/uploads/${relativeMasterPlaylistPath}`;
+    let masterPlaylistPathRecord = `/uploads/${relativeMasterPlaylistPath}`;
+
+    // --- Cloud Storage Integration ---
+    const { isS3Configured, uploadHlsFolderToS3, getHlsPublicBaseUrl } = await import('./s3');
+    const { isDOConfigured, uploadHlsFolderToDO, getDOHlsPublicBaseUrl } = await import('./digitalocean');
+    
+    const s3Active = await isS3Configured();
+    const doActive = await isDOConfigured();
+    
+    if (s3Active || doActive) {
+      const cloudPrefix = `media-library/hls/${mediaFile._id.toString()}`;
+      try {
+        let cloudBaseUrl = '';
+        if (doActive) {
+          await uploadHlsFolderToDO(hlsOutputDir, cloudPrefix);
+          cloudBaseUrl = await getDOHlsPublicBaseUrl();
+        } else {
+          await uploadHlsFolderToS3(hlsOutputDir, cloudPrefix);
+          cloudBaseUrl = await getHlsPublicBaseUrl();
+        }
+        
+        masterPlaylistUrl = `${cloudBaseUrl}/${cloudPrefix}/index.m3u8`;
+        masterPlaylistPathRecord = `${cloudBaseUrl}/${cloudPrefix}/index.m3u8`;
+        
+        // Update quality URLs to point to Cloud Storage
+        qualities.forEach(q => {
+          q.url = `${cloudBaseUrl}/${cloudPrefix}/${q.quality}/index.m3u8`;
+          q.filePath = `${cloudBaseUrl}/${cloudPrefix}/${q.quality}/index.m3u8`;
+        });
+        
+        // Cleanup local HLS directory
+        fs.rmSync(hlsOutputDir, { recursive: true, force: true });
+        
+        // Upload original video to Cloud and cleanup local
+        if (fs.existsSync(inputFilePath)) {
+          try {
+            const fileBuffer = fs.readFileSync(inputFilePath);
+            const fileName = path.basename(inputFilePath);
+            const cloudKey = `media/${fileName}`;
+            let cloudUrl = '';
+            
+            if (doActive) {
+              const { uploadToDO } = await import('./digitalocean');
+              cloudUrl = await uploadToDO(cloudKey, fileBuffer, 'video/mp4');
+              mediaFile.storageType = 'digitalocean';
+            } else {
+              const { uploadToS3 } = await import('./s3');
+              cloudUrl = await uploadToS3(cloudKey, fileBuffer, 'video/mp4');
+              mediaFile.storageType = 's3';
+            }
+            
+            mediaFile.url = cloudUrl;
+            mediaFile.filePath = cloudUrl;
+            mediaFile.s3Key = cloudKey;
+            fs.unlinkSync(inputFilePath);
+          } catch (origUploadErr) {
+            logger.error({ origUploadErr }, 'Failed to upload original video to Cloud Storage. Left local.');
+          }
+        }
+      } catch (uploadErr) {
+        logger.error({ uploadErr }, 'Failed to upload HLS to Cloud Storage. Kept local files.');
+      }
+    }
 
     // Update media file with HLS data
     mediaFile.isHls = true;
     mediaFile.hlsMasterPlaylistUrl = masterPlaylistUrl;
-    mediaFile.hlsMasterPlaylistPath = `/uploads/${relativeMasterPlaylistPath}`;
+    mediaFile.hlsMasterPlaylistPath = masterPlaylistPathRecord;
     mediaFile.hlsQualities = qualities;
     mediaFile.hlsStatus = 'completed';
     await mediaFile.save();
