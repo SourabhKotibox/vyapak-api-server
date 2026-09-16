@@ -33,6 +33,7 @@ export interface IEpisode extends Document {
   coinsRequired: number;
   processingStatus: 'queued' | 'processing' | 'ready' | 'failed';
   processingError?: string;
+  videoUploadType?: 'url' | 'local' | 'hls';
   createdAt: Date;
   updatedAt: Date;
 }
@@ -45,6 +46,11 @@ const EpisodeSchema = new Schema<IEpisode>(
     title: { type: String, required: true },
     description: String,
     thumbnail: String,
+    videoUploadType: {
+      type: String,
+      enum: ['url', 'local', 'hls'],
+      default: 'url',
+    },
     sourceVideoUrl: String,
     sourceStartSeconds: Number,
     sourceEndSeconds: Number,

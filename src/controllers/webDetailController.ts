@@ -99,7 +99,7 @@ export const getWebDetail = async (request: FastifyRequest, reply: FastifyReply)
 
     const episodes = await EpisodeModel.find({ contentId: item._id })
       .sort({ season: 1, episode: 1 })
-      .select('title description thumbnail hlsUrl sourceVideoUrl duration season episode isFree isLocked coinsRequired videoQualities downloadAllowed')
+      .select('title description thumbnail hlsUrl sourceVideoUrl videoUploadType duration season episode isFree isLocked coinsRequired videoQualities downloadAllowed')
       .lean();
 
     const userCtx = requestContext.getStore()?.user;
@@ -113,7 +113,8 @@ export const getWebDetail = async (request: FastifyRequest, reply: FastifyReply)
     }
 
     const mappedEpisodes = episodes.map((e: any) => {
-      let epHlsUrl = e.hlsUrl || e.sourceVideoUrl;
+      const vType = e.videoUploadType || (e.sourceVideoUrl ? 'url' : (e.hlsUrl ? 'local' : 'url'));
+      let epVideoUrl = vType === 'url' ? (e.sourceVideoUrl || e.hlsUrl) : (e.hlsUrl || e.sourceVideoUrl);
       const isLocked = e.isLocked ?? !e.isFree;
       
       let hasAccess = false;
@@ -121,13 +122,13 @@ export const getWebDetail = async (request: FastifyRequest, reply: FastifyReply)
       else if (isSubscribed) hasAccess = true;
 
       if (!hasAccess) {
-        epHlsUrl = null;
+        epVideoUrl = null;
       }
 
       const epQualities: any[] = e.videoQualities || [];
-      const epVideoSettings = epHlsUrl
+      const epVideoSettings = epVideoUrl
         ? [
-            { key: 'auto', label: 'Auto', description: 'Adjusts quality automatically', url: epHlsUrl },
+            { key: 'auto', label: 'Auto', description: 'Adjusts quality automatically', url: epVideoUrl },
             ...epQualities.map((q: any) => {
               const sizeMB = q.size ? `${Math.round(q.size / (1024 * 1024))} MB` : 'N/A';
               return {
@@ -145,8 +146,10 @@ export const getWebDetail = async (request: FastifyRequest, reply: FastifyReply)
         title: e.title,
         description: e.description,
         thumbnail: e.thumbnail,
-        videoUrl: epHlsUrl,
-        hlsUrl: epHlsUrl,
+        videoUploadType: vType,
+        sourceVideoUrl: e.sourceVideoUrl || null,
+        hlsUrl: e.hlsUrl || null,
+        videoUrl: epVideoUrl,
         duration: e.duration ? `${e.duration}m` : '0m',
         season: e.season,
         episode: e.episode,

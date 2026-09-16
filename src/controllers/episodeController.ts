@@ -23,7 +23,12 @@ export const getAllEpisodes = async (request: FastifyRequest, reply: FastifyRepl
     if (query.contentId) {
       filter.contentId = query.contentId;
     } else if (query.contentType) {
-      const contentIds = await ContentModel.find({ contentType: query.contentType as 'drama' | 'movie' })
+      const contentIds = await ContentModel.find({
+        $or: [
+          { contentType: query.contentType },
+          { type: query.contentType },
+        ],
+      })
         .select('_id')
         .lean()
         .then((contents) => contents.map((c) => c._id));
@@ -106,6 +111,17 @@ export const createEpisode = async (request: FastifyRequest, reply: FastifyReply
   try {
     const body = request.body as any;
 
+    if (body.videoUploadType === 'local') {
+      body.hlsUrl = body.hlsUrl || '';
+      body.sourceVideoUrl = '';
+    } else if (body.videoUploadType === 'url') {
+      body.sourceVideoUrl = body.sourceVideoUrl || '';
+      body.hlsUrl = '';
+    } else if (body.videoUploadType === 'hls') {
+      body.hlsUrl = body.hlsUrl || '';
+      body.sourceVideoUrl = '';
+    }
+
     // Check if the uploaded video is a raw MP4 or local media file (not HLS .m3u8)
     const isLocalPath = body.sourceVideoUrl && !body.sourceVideoUrl.startsWith('http://') && !body.sourceVideoUrl.startsWith('https://');
     const isRawLocalVideo = isLocalPath && !body.sourceVideoUrl.endsWith('.m3u8');
@@ -141,6 +157,17 @@ export const updateEpisode = async (request: FastifyRequest, reply: FastifyReply
     const existingEpisode = await EpisodeModel.findById(id).lean();
     if (!existingEpisode) {
       return reply.status(404).send({ success: false, error: 'Episode not found' });
+    }
+
+    if (body.videoUploadType === 'local') {
+      body.hlsUrl = body.hlsUrl || '';
+      body.sourceVideoUrl = '';
+    } else if (body.videoUploadType === 'url') {
+      body.sourceVideoUrl = body.sourceVideoUrl || '';
+      body.hlsUrl = '';
+    } else if (body.videoUploadType === 'hls') {
+      body.hlsUrl = body.hlsUrl || '';
+      body.sourceVideoUrl = '';
     }
 
     // Check if the sourceVideoUrl has changed to a new raw MP4 or local media file
@@ -235,11 +262,18 @@ export const getSeasons = async (request: FastifyRequest, reply: FastifyReply) =
 
     const matchFilter: any = {};
     if (query.contentId) {
-      matchFilter.contentId = new Types.ObjectId(query.contentId);
-    }
-
-    if (query.contentType) {
-      const contentIds = await ContentModel.find({ contentType: query.contentType as 'drama' | 'movie' })
+      if (Types.ObjectId.isValid(query.contentId)) {
+        matchFilter.contentId = new Types.ObjectId(query.contentId);
+      } else {
+        return reply.send({ success: true, data: [], total: 0 });
+      }
+    } else if (query.contentType) {
+      const contentIds = await ContentModel.find({
+        $or: [
+          { contentType: query.contentType },
+          { type: query.contentType },
+        ],
+      })
         .select('_id')
         .lean()
         .then((contents) => contents.map((c) => c._id));
