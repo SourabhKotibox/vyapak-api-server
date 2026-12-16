@@ -2,7 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { getUploadsRoot, resolveUploadPath } from '../lib/paths';
 import { Types } from 'mongoose';
 import { BannerModel } from '../models/Banner';
 import { ContentModel } from '../models/Content';
@@ -12,9 +12,6 @@ import uploadHandler from '../lib/uploadHandler';
 import { isS3Configured, getS3PublicUrl } from '../lib/s3';
 import { processEpisodesInBackground } from '../services/videoProcessor';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const uploadsRoot = path.join(__dirname, '../../uploads');
 
 type BannerMultipartData = {
   title?: string;
@@ -75,7 +72,7 @@ const ensureDir = (dir: string) => {
 };
 
 const ensureDefaultBannerImage = () => {
-  const folder = path.join(uploadsRoot, 'banners');
+  const folder = path.join(getUploadsRoot(), 'banners');
   const fileName = 'default-video-banner.svg';
   const filePath = path.join(folder, fileName);
   ensureDir(folder);
@@ -97,8 +94,7 @@ const ensureDefaultBannerImage = () => {
 };
 
 const toLocalUploadPath = (fileUrl: string): string | undefined => {
-  if (!fileUrl.startsWith('/uploads/')) return undefined;
-  return path.join(__dirname, '../..', fileUrl);
+  return resolveUploadPath(fileUrl) ?? undefined;
 };
 
 const runCommand = (command: string, args: string[]): Promise<string> => {
@@ -860,7 +856,7 @@ export const deleteBanner = async (request: FastifyRequest, reply: FastifyReply)
 
       await EpisodeModel.deleteMany({ contentId: banner.contentId });
 
-      const hlsFolder = path.join(uploadsRoot, 'hls', banner.contentId.toString());
+      const hlsFolder = path.join(getUploadsRoot(), 'hls', banner.contentId.toString());
       if (fs.existsSync(hlsFolder)) {
         fs.rmSync(hlsFolder, { recursive: true, force: true });
       }
@@ -911,7 +907,7 @@ export const bulkDeleteBanners = async (request: FastifyRequest, reply: FastifyR
 
         await EpisodeModel.deleteMany({ contentId: banner.contentId });
 
-        const hlsFolder = path.join(uploadsRoot, 'hls', banner.contentId.toString());
+        const hlsFolder = path.join(getUploadsRoot(), 'hls', banner.contentId.toString());
         if (fs.existsSync(hlsFolder)) {
           fs.rmSync(hlsFolder, { recursive: true, force: true });
         }

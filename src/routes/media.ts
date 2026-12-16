@@ -17,13 +17,13 @@ const media: FastifyPluginAsync = async (fastify) => {
 
   // Folder routes
   fastify.get('/folders', { onRequest: [requirePermission('mediaLibrary', 'canView')] }, getFolders);
-  fastify.post('/folders', { onRequest: [requirePermission('mediaLibrary', 'canCreate')] }, createFolder);
+  fastify.post('/folders', { onRequest: [requirePermission('mediaLibrary', 'canUpload')] }, createFolder);
   fastify.delete('/folders/:id', { onRequest: [requirePermission('mediaLibrary', 'canDelete')] }, deleteFolder);
 
   // File routes
   fastify.get('/folders/:id/files', { onRequest: [requirePermission('mediaLibrary', 'canView')] }, getFilesByFolder);
   fastify.get('/files/all', { onRequest: [requirePermission('mediaLibrary', 'canView')] }, getAllMediaFiles);
-  fastify.post('/folders/:id/files', { onRequest: [requirePermission('mediaLibrary', 'canCreate')] }, uploadFilesToFolder);
+  fastify.post('/folders/:id/files', { onRequest: [requirePermission('mediaLibrary', 'canUpload')] }, uploadFilesToFolder);
   fastify.delete('/files/:id', { onRequest: [requirePermission('mediaLibrary', 'canDelete')] }, deleteFile);
 };
 

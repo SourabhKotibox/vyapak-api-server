@@ -1,5 +1,8 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { SubscriptionPlanModel } from '../models/SubscriptionPlan';
+import { PlanLimitModel } from '../models/PlanLimit';
+import { buildSubscriptionPlanUpdate } from '../lib/planUpdate';
+import { sendControllerError } from '../lib/httpErrors';
 
 export const listSubscriptionPlans = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
@@ -22,7 +25,7 @@ export const listSubscriptionPlans = async (request: FastifyRequest, reply: Fast
     return reply.send({
       success: true,
       data: plans.map((plan) => ({
-        id: plan._id,
+        id: plan._id?.toString(),
         name: plan.name,
         duration: plan.duration,
         durationValue: plan.durationValue,
@@ -59,7 +62,7 @@ export const getSubscriptionPlanById = async (request: FastifyRequest, reply: Fa
     return reply.send({
       success: true,
       data: {
-        id: plan._id,
+        id: plan._id?.toString(),
         name: plan.name,
         duration: plan.duration,
         durationValue: plan.durationValue,
@@ -108,7 +111,7 @@ export const createSubscriptionPlan = async (request: FastifyRequest, reply: Fas
     return reply.status(201).send({
       success: true,
       data: {
-        id: plan._id,
+        id: plan._id?.toString(),
         name: plan.name,
         duration: plan.duration,
         durationValue: plan.durationValue,
@@ -130,36 +133,17 @@ export const createSubscriptionPlan = async (request: FastifyRequest, reply: Fas
 export const updateSubscriptionPlan = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
     const { id } = request.params as { id: string };
-    const body = request.body as any;
-
     const existingPlan = await SubscriptionPlanModel.findById(id);
     if (!existingPlan) {
       return reply.status(404).send({ success: false, error: 'Plan not found' });
     }
 
-    const updateData: any = {};
-    if (body.name !== undefined) updateData.name = body.name;
-    if (body.duration !== undefined) updateData.duration = body.duration;
-    if (body.durationValue !== undefined) updateData.durationValue = parseInt(body.durationValue, 10);
-    if (body.price !== undefined) updateData.price = parseFloat(body.price);
-    if (body.discount !== undefined) updateData.discount = Math.max(0, Math.min(100, parseFloat(body.discount)));
-    if (body.status !== undefined) updateData.status = !!body.status;
-    if (body.description !== undefined) updateData.description = body.description;
-    if (body.level !== undefined) updateData.level = parseInt(body.level, 10);
-
-    // Enforce Free plan is always active
-    const finalName = updateData.name !== undefined ? updateData.name : existingPlan.name;
-    if ((finalName || '').toLowerCase() === 'free') {
-      updateData.status = true;
+    const { error, updateData } = buildSubscriptionPlanUpdate(request.body, existingPlan);
+    if (error) {
+      return reply.status(400).send({ success: false, error });
     }
-
-    // Recalculate totalPrice if price or discount changes
-    if (updateData.price !== undefined || updateData.discount !== undefined) {
-      const currentPrice = updateData.price !== undefined ? updateData.price : existingPlan?.price;
-      const currentDiscount = updateData.discount !== undefined ? updateData.discount : existingPlan?.discount;
-      if (currentPrice !== undefined && currentDiscount !== undefined) {
-        updateData.totalPrice = Math.round(currentPrice * (1 - currentDiscount / 100) * 100) / 100;
-      }
+    if (Object.keys(updateData).length === 0) {
+      return reply.status(400).send({ success: false, error: 'No plan fields to update' });
     }
 
     const plan = await SubscriptionPlanModel.findByIdAndUpdate(
@@ -175,7 +159,7 @@ export const updateSubscriptionPlan = async (request: FastifyRequest, reply: Fas
     return reply.send({
       success: true,
       data: {
-        id: plan._id,
+        id: plan._id?.toString(),
         name: plan.name,
         duration: plan.duration,
         durationValue: plan.durationValue,
@@ -190,7 +174,7 @@ export const updateSubscriptionPlan = async (request: FastifyRequest, reply: Fas
       },
     });
   } catch (error: any) {
-    return reply.status(500).send({ success: false, error: error.message });
+    return sendControllerError(reply, error, 'Error updating plan');
   }
 };
 

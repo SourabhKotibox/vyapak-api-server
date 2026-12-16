@@ -3,6 +3,9 @@ import { EpisodeModel } from '../models/Episode';
 import { ContentModel } from '../models/Content';
 import { Types } from 'mongoose';
 import { logger } from '../lib/logger';
+import { sanitizeEpisodePayload } from '../lib/contentPayload';
+import { applyEpisodeVideoFields } from '../lib/episodeVideo';
+import { sendControllerError } from '../lib/httpErrors';
 
 export const getAllEpisodes = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
@@ -28,7 +31,7 @@ export const getAllEpisodes = async (request: FastifyRequest, reply: FastifyRepl
           { contentType: query.contentType },
           { type: query.contentType },
         ],
-      })
+      } as any)
         .select('_id')
         .lean()
         .then((contents) => contents.map((c) => c._id));
@@ -109,31 +112,24 @@ export const getEpisodeById = async (request: FastifyRequest, reply: FastifyRepl
 
 export const createEpisode = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
-    const body = request.body as any;
-
-    if (body.videoUploadType === 'local') {
-      body.hlsUrl = body.hlsUrl || '';
-      body.sourceVideoUrl = '';
-    } else if (body.videoUploadType === 'url') {
-      body.sourceVideoUrl = body.sourceVideoUrl || '';
-      body.hlsUrl = '';
-    } else if (body.videoUploadType === 'hls') {
-      body.hlsUrl = body.hlsUrl || '';
-      body.sourceVideoUrl = '';
+    const body = sanitizeEpisodePayload(request.body);
+    if (!body.contentId) {
+      return reply.status(400).send({ success: false, error: 'A valid show id is required' });
     }
+    if (!body.title) {
+      return reply.status(400).send({ success: false, error: 'Episode title is required' });
+    }
+    if (!body.season) body.season = 1;
+    if (!body.episode) body.episode = 1;
 
-    // Check if the uploaded video is a raw MP4 or local media file (not HLS .m3u8)
-    const isLocalPath = body.sourceVideoUrl && !body.sourceVideoUrl.startsWith('http://') && !body.sourceVideoUrl.startsWith('https://');
-    const isRawLocalVideo = isLocalPath && !body.sourceVideoUrl.endsWith('.m3u8');
-    if (isRawLocalVideo) {
-      body.processingStatus = 'queued';
-    } else {
+    const videoPlan = applyEpisodeVideoFields(body);
+    if (!videoPlan.queueProcessing && !body.processingStatus) {
       body.processingStatus = 'ready';
     }
 
     const episode = await EpisodeModel.create(body);
 
-    if (isRawLocalVideo && episode.sourceVideoUrl) {
+    if (videoPlan.queueProcessing && episode.sourceVideoUrl) {
       import('../services/videoProcessor').then(({ processEpisodesInBackground }) => {
         processEpisodesInBackground([episode._id as Types.ObjectId], episode.sourceVideoUrl!);
       });
@@ -145,37 +141,25 @@ export const createEpisode = async (request: FastifyRequest, reply: FastifyReply
     });
   } catch (error: any) {
     logger.error({ error }, 'Error creating episode');
-    return reply.status(500).send({ success: false, error: error.message });
+    return sendControllerError(reply, error, 'Error creating episode');
   }
 };
 
 export const updateEpisode = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
     const { id } = request.params as { id: string };
-    const body = request.body as any;
+    const body = sanitizeEpisodePayload(request.body);
 
     const existingEpisode = await EpisodeModel.findById(id).lean();
     if (!existingEpisode) {
       return reply.status(404).send({ success: false, error: 'Episode not found' });
     }
 
-    if (body.videoUploadType === 'local') {
-      body.hlsUrl = body.hlsUrl || '';
-      body.sourceVideoUrl = '';
-    } else if (body.videoUploadType === 'url') {
-      body.sourceVideoUrl = body.sourceVideoUrl || '';
-      body.hlsUrl = '';
-    } else if (body.videoUploadType === 'hls') {
-      body.hlsUrl = body.hlsUrl || '';
-      body.sourceVideoUrl = '';
-    }
-
-    // Check if the sourceVideoUrl has changed to a new raw MP4 or local media file
-    const isLocalPath = body.sourceVideoUrl && !body.sourceVideoUrl.startsWith('http://') && !body.sourceVideoUrl.startsWith('https://');
-    const isRawLocalVideo = isLocalPath && !body.sourceVideoUrl.endsWith('.m3u8') && body.sourceVideoUrl !== (existingEpisode as any).sourceVideoUrl;
-    if (isRawLocalVideo) {
+    const videoPlan = applyEpisodeVideoFields(body);
+    const sourceChanged = !!videoPlan.sourcePath && videoPlan.sourcePath !== (existingEpisode as any).sourceVideoUrl;
+    if (videoPlan.queueProcessing && sourceChanged) {
       body.processingStatus = 'queued';
-    } else if (body.sourceVideoUrl || body.hlsUrl) {
+    } else if (!videoPlan.queueProcessing && (body.sourceVideoUrl || body.hlsUrl)) {
       body.processingStatus = 'ready';
     }
 
@@ -189,7 +173,7 @@ export const updateEpisode = async (request: FastifyRequest, reply: FastifyReply
       return reply.status(404).send({ success: false, error: 'Episode not found' });
     }
 
-    if (isRawLocalVideo && (episode as any).sourceVideoUrl) {
+    if (videoPlan.queueProcessing && sourceChanged && (episode as any).sourceVideoUrl) {
       import('../services/videoProcessor').then(({ processEpisodesInBackground }) => {
         processEpisodesInBackground([new Types.ObjectId(id)], (episode as any).sourceVideoUrl!);
       });
@@ -211,7 +195,7 @@ export const updateEpisode = async (request: FastifyRequest, reply: FastifyReply
     });
   } catch (error: any) {
     logger.error({ error }, 'Error updating episode');
-    return reply.status(500).send({ success: false, error: error.message });
+    return sendControllerError(reply, error, 'Error updating episode');
   }
 };
 
@@ -273,7 +257,7 @@ export const getSeasons = async (request: FastifyRequest, reply: FastifyReply) =
           { contentType: query.contentType },
           { type: query.contentType },
         ],
-      })
+      } as any)
         .select('_id')
         .lean()
         .then((contents) => contents.map((c) => c._id));

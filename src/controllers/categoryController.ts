@@ -5,15 +5,12 @@ import { EpisodeModel } from '../models/Episode';
 import { Types } from 'mongoose';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
+import { getUploadsRoot, resolveUploadPath } from '../lib/paths';
 import { spawn } from 'child_process';
 import uploadHandler, { UploadType } from '../lib/uploadHandler';
 import { isS3Configured, getS3PublicUrl } from '../lib/s3';
 import { processEpisodesInBackground } from '../services/videoProcessor';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const uploadsRoot = path.join(__dirname, '../../uploads');
 
 type CategoryMultipartData = {
   name?: string;
@@ -383,7 +380,7 @@ const ensureDir = (dir: string) => {
 };
 
 export const ensureDefaultImage = () => {
-  const folder = path.join(uploadsRoot, 'thumbnails');
+  const folder = path.join(getUploadsRoot(), 'thumbnails');
   const fileName = 'default-thumbnail.svg';
   const filePath = path.join(folder, fileName);
   ensureDir(folder);
@@ -405,8 +402,7 @@ export const ensureDefaultImage = () => {
 };
 
 export const toLocalUploadPath = (fileUrl: string): string | undefined => {
-  if (!fileUrl.startsWith('/uploads/')) return undefined;
-  return path.join(__dirname, '../..', fileUrl);
+  return resolveUploadPath(fileUrl) ?? undefined;
 };
 
 const runCommand = (command: string, args: string[]): Promise<string> => {
@@ -525,7 +521,8 @@ export const createEpisodeSlices = async ({
     ? totalDurationMinutes * 60
     : (await getVideoDurationSeconds(sourceVideoPath)) || reelDurationMinutes * 60;
 
-  const episodeCount = Math.floor(duration / (reelDurationMinutes * 60));
+  const sliceSeconds = Math.max(1, reelDurationMinutes * 60);
+  const episodeCount = Math.max(1, Math.floor(duration / sliceSeconds) || 1);
 
   // Find the highest existing episode number for this content+season so we don't collide
   const lastEpisode = await EpisodeModel.findOne({ contentId, season: seasonNumber })

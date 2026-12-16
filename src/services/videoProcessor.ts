@@ -6,6 +6,8 @@ import { MovieModel } from '../models/Movie';
 import { EpisodeModel } from '../models/Episode';
 import { ContentModel } from '../models/Content';
 import { logger } from '../lib/logger';
+import { getUploadsRoot, resolveUploadPath } from '../lib/paths';
+import { isS3Configured, uploadHlsFolderToS3 } from '../lib/s3';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // All 7 quality renditions with Netflix-grade bitrate settings
@@ -85,13 +87,7 @@ const ensureDir = (dir: string) => {
 };
 
 export const toLocalUploadPath = (urlPath: string): string | null => {
-  if (!urlPath) return null;
-  const uploadsRoot = path.join(process.cwd(), 'uploads');
-  let relPath = urlPath;
-  if (relPath.startsWith('/uploads/')) relPath = relPath.replace('/uploads/', '');
-  else if (relPath.startsWith('uploads/')) relPath = relPath.replace('uploads/', '');
-  else if (relPath.startsWith('/media/')) relPath = relPath.replace('/', '');
-  return path.join(uploadsRoot, relPath);
+  return resolveUploadPath(urlPath);
 };
 
 const getFolderSize = (folderPath: string): number => {
@@ -165,16 +161,19 @@ export const transcodeHlsMultiResolution = async (options: {
   const ffmpegInput = sourceVideoPath;
 
   // ── Determine local HLS output folder ──────────────────────────────────
-  const uploadsRoot = path.join(process.cwd(), 'uploads');
+  const uploadsRoot = getUploadsRoot();
   let hlsFolder = '';
   let localUrlBase = '';
 
+  let s3Prefix = '';
   if (type === 'movie') {
     hlsFolder    = path.join(uploadsRoot, 'hls', 'movies', id);
     localUrlBase = `/uploads/hls/movies/${id}`;
+    s3Prefix     = `hls/movies/${id}`;
   } else {
     hlsFolder    = path.join(uploadsRoot, 'hls', contentIdForEpisode!, `episode-${episodeNumber}`);
     localUrlBase = `/uploads/hls/${contentIdForEpisode}/episode-${episodeNumber}`;
+    s3Prefix     = `hls/${contentIdForEpisode}/episode-${episodeNumber}`;
   }
 
   // Clear any existing HLS files to prevent mixing old and new uploads
@@ -265,15 +264,19 @@ export const transcodeHlsMultiResolution = async (options: {
   fs.writeFileSync(path.join(hlsFolder, 'master.m3u8'), masterLines.join('\n'), 'utf-8');
 
   // ── Upload to S3 (if configured) or keep local ─────────────────────────
+  const s3Active = await isS3Configured();
   const processedQualities = await finalizeHlsOutput({
     qualities,
     hlsFolder,
+    s3Active,
+    s3Prefix,
     localUrlBase,
   });
 
   return {
     hlsUrl: processedQualities.masterUrl,
     videoQualities: processedQualities.renditions,
+    hlsS3Prefix: s3Active ? s3Prefix : undefined,
   };
 };
 
@@ -361,38 +364,21 @@ const finalizeHlsOutput = async (opts: {
   const { qualities, hlsFolder, s3Active, s3Prefix, localUrlBase } = opts;
 
   if (s3Active) {
-    // Upload all .ts segments + .m3u8 playlists to S3
-    logger.info({ s3Prefix }, 'Uploading HLS folder to S3…');
-    await uploadHlsFolderToS3(hlsFolder, s3Prefix);
-
-    const baseUrl = await getHlsPublicBaseUrl();
-    const masterUrl = `${baseUrl}/${s3Prefix}/master.m3u8`;
-
-    const renditions = qualities.map((q) => ({
-      quality: q.name as QualityName,
-      url:  `${baseUrl}/${s3Prefix}/${q.name}/playlist.m3u8`,
-      size: getFolderSize(path.join(hlsFolder, q.name)),
-    }));
-
-    // Clean up local temp files to save disk space
     try {
-      fs.rmSync(hlsFolder, { recursive: true, force: true });
-      logger.info({ hlsFolder }, 'Cleaned up local HLS temp files after S3 upload');
-    } catch (cleanupErr) {
-      logger.warn({ cleanupErr }, 'Failed to clean up local HLS temp folder');
+      logger.info({ s3Prefix }, 'Uploading HLS folder to S3…');
+      await uploadHlsFolderToS3(hlsFolder, s3Prefix);
+    } catch (uploadErr) {
+      logger.error({ uploadErr, s3Prefix }, 'HLS S3 upload failed. Serving the local copy.');
     }
-
-    return { masterUrl, renditions };
-  } else {
-    // Local mode — serve from the uploads directory
-    const masterUrl = `${localUrlBase}/master.m3u8`;
-    const renditions = qualities.map((q) => ({
-      quality: q.name as QualityName,
-      url:  `${localUrlBase}/${q.name}/playlist.m3u8`,
-      size: getFolderSize(path.join(hlsFolder, q.name)),
-    }));
-    return { masterUrl, renditions };
   }
+
+  const masterUrl = `${localUrlBase}/master.m3u8`;
+  const renditions = qualities.map((q) => ({
+    quality: q.name as QualityName,
+    url:  `${localUrlBase}/${q.name}/playlist.m3u8`,
+    size: getFolderSize(path.join(hlsFolder, q.name)),
+  }));
+  return { masterUrl, renditions };
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -512,13 +498,22 @@ export const autoDetectAndSyncQualities = async (
   id: Types.ObjectId | string,
   type: 'movie' | 'episode'
 ): Promise<any> => {
-  const folderName = type === 'movie' ? 'movies' : 'episodes';
-  const doc = type === 'movie' 
-    ? await MovieModel.findById(id).lean() 
+  const doc = type === 'movie'
+    ? await MovieModel.findById(id).lean()
     : await EpisodeModel.findById(id).lean();
   if (!doc) return null;
 
-  const hlsFolder = path.join(process.cwd(), 'uploads/hls', folderName, id.toString());
+  const hlsFolder = type === 'movie'
+    ? path.join(getUploadsRoot(), 'hls', 'movies', id.toString())
+    : path.join(
+        getUploadsRoot(),
+        'hls',
+        String((doc as any).contentId),
+        `episode-${(doc as any).episode}`
+      );
+  const publicBase = type === 'movie'
+    ? `/uploads/hls/movies/${id}`
+    : `/uploads/hls/${String((doc as any).contentId)}/episode-${(doc as any).episode}`;
   const masterPlaylistPath = path.join(hlsFolder, 'master.m3u8');
 
   if (fs.existsSync(masterPlaylistPath)) {
@@ -537,46 +532,24 @@ export const autoDetectAndSyncQualities = async (
 
     if (detectedQualities.length > 0) {
       const s3Active = await isS3Configured();
-      let uploadSucceeded = false;
+      const folderName = type === 'movie' ? 'movies' : 'episodes';
       const s3Prefix = `hls/${folderName}/${id}`;
 
       if (s3Active) {
         try {
           logger.info({ id: id.toString(), type, s3Prefix }, 'Auto-detect: Uploading HLS folder to S3…');
           await uploadHlsFolderToS3(hlsFolder, s3Prefix);
-          uploadSucceeded = true;
-          logger.info({ id: id.toString(), type }, 'Auto-detect: S3 upload successful. Cleaning up local files.');
-          try {
-            fs.rmSync(hlsFolder, { recursive: true, force: true });
-          } catch (rmErr) {
-            logger.warn({ rmErr }, 'Failed to clean up local folder after sync upload');
-          }
         } catch (uploadErr) {
-          logger.error({ uploadErr, id: id.toString() }, 'Auto-detect: Failed to upload HLS to S3, falling back to local files.');
+          logger.error({ uploadErr, id: id.toString() }, 'Auto-detect: Failed to upload HLS to S3. Keeping local files.');
         }
       }
 
-      let hlsUrl = '';
-      let videoQualities: any[] = [];
-
-      if (s3Active && uploadSucceeded) {
-        const baseUrl = await getHlsPublicBaseUrl();
-        hlsUrl = `${baseUrl}/${s3Prefix}/master.m3u8`;
-        videoQualities = detectedQualities.map(q => ({
-          quality: q,
-          url: `${baseUrl}/${s3Prefix}/${q}/playlist.m3u8`,
-          size: 0
-        }));
-      } else {
-        const port = process.env.PORT || '3000';
-        const localBaseUrl = `http://localhost:${port}`;
-        hlsUrl = `${localBaseUrl}/uploads/hls/${folderName}/${id}/master.m3u8`;
-        videoQualities = detectedQualities.map(q => ({
-          quality: q,
-          url: `${localBaseUrl}/uploads/hls/${folderName}/${id}/${q}/playlist.m3u8`,
-          size: getFolderSize(path.join(hlsFolder, q))
-        }));
-      }
+      const hlsUrl = `${publicBase}/master.m3u8`;
+      const videoQualities = detectedQualities.map(q => ({
+        quality: q,
+        url: `${publicBase}/${q}/playlist.m3u8`,
+        size: getFolderSize(path.join(hlsFolder, q))
+      }));
 
       // Check if we need to update
       const currentQualitiesStr = JSON.stringify(doc.videoQualities || []);

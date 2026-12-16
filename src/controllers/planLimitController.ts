@@ -31,7 +31,7 @@ export const listPlanLimits = async (request: FastifyRequest, reply: FastifyRepl
       data: planLimits.map((planLimit) => {
         const plan: any = planLimit.planId;
         return {
-          id: planLimit._id,
+          id: planLimit._id?.toString(),
           planId: planLimit.planId._id || planLimit.planId,
           planName: plan?.name || '',
           videoCast: planLimit.videoCast,
@@ -78,7 +78,7 @@ export const getPlanLimitById = async (request: FastifyRequest, reply: FastifyRe
     return reply.send({
       success: true,
       data: {
-        id: planLimit._id,
+        id: planLimit._id?.toString(),
         planId: planLimit.planId._id || planLimit.planId,
         planName: plan?.name || '',
         videoCast: planLimit.videoCast,
@@ -133,7 +133,50 @@ export const createPlanLimit = async (request: FastifyRequest, reply: FastifyRep
 
     const existing = await PlanLimitModel.findOne({ planId });
     if (existing) {
-      return reply.status(400).send({ success: false, error: 'Plan limit for this plan already exists' });
+      existing.set({
+        videoCast: !!videoCast,
+        ads: !!ads,
+        deviceLimit: !!deviceLimit,
+        deviceLimitCount: deviceLimitCount !== undefined ? parseInt(deviceLimitCount, 10) : existing.deviceLimitCount,
+        downloadStatus: !!downloadStatus,
+        supportedDeviceType: !!supportedDeviceType,
+        supportedDevices: supportedDevices || existing.supportedDevices,
+        profileLimit: !!profileLimit,
+        profileLimitCount: profileLimitCount !== undefined ? parseInt(profileLimitCount, 10) : existing.profileLimitCount,
+        q480p: !!q480p,
+        q720p: !!q720p,
+        q1080p: !!q1080p,
+        q1440p: !!q1440p,
+        q2k: !!q2k,
+        q4k: !!q4k,
+      });
+      await existing.save();
+      const saved = existing;
+      return reply.send({
+        success: true,
+        data: {
+          id: saved._id?.toString(),
+          planId: saved.planId,
+          planName: '',
+          videoCast: saved.videoCast,
+          ads: saved.ads,
+          deviceLimit: saved.deviceLimit,
+          deviceLimitCount: saved.deviceLimitCount,
+          downloadStatus: saved.downloadStatus,
+          supportedDeviceType: saved.supportedDeviceType,
+          supportedDevices: saved.supportedDevices,
+          profileLimit: saved.profileLimit,
+          profileLimitCount: saved.profileLimitCount,
+          q480p: saved.q480p,
+          q720p: saved.q720p,
+          q1080p: saved.q1080p,
+          q1440p: saved.q1440p,
+          q2k: saved.q2k,
+          q4k: saved.q4k,
+          createdAt: saved.createdAt,
+          updatedAt: saved.updatedAt,
+        },
+      });
     }
 
     const planLimit = await PlanLimitModel.create({
@@ -158,7 +201,7 @@ export const createPlanLimit = async (request: FastifyRequest, reply: FastifyRep
     return reply.status(201).send({
       success: true,
       data: {
-        id: planLimit._id,
+        id: planLimit._id?.toString(),
         planId: planLimit.planId,
         planName: '',
         videoCast: planLimit.videoCast,
@@ -222,7 +265,7 @@ export const updatePlanLimit = async (request: FastifyRequest, reply: FastifyRep
     return reply.send({
       success: true,
       data: {
-        id: planLimit._id,
+        id: planLimit._id?.toString(),
         planId: planLimit.planId._id || planLimit.planId,
         planName: plan?.name || '',
         videoCast: planLimit.videoCast,
