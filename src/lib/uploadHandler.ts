@@ -1,20 +1,16 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { fileURLToPath } from 'url';
+import { pipeline } from 'stream/promises';
 import type { FastifyRequest } from 'fastify';
 import { MediaFileModel } from '../models/MediaFile';
 import { MediaFolderModel } from '../models/MediaFolder';
 import { Types } from 'mongoose';
 import { transcodeToHls } from './hlsTranscoder';
 import { logger } from './logger';
-import { isS3Configured, uploadToS3 } from './s3';
+import { isS3Configured, uploadToS3, deleteFromS3 } from './s3';
 import { isDOConfigured, uploadToDO } from './digitalocean';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-const UPLOADS_ROOT = path.join(__dirname, '../../uploads');
+import { getUploadsRoot, resolveUploadPath } from './paths';
 
 export const UPLOAD_TYPES = {
   IMAGE: {
@@ -24,7 +20,7 @@ export const UPLOAD_TYPES = {
   },
   VIDEO: {
     name: 'video',
-    allowedExts: ['.mp4', '.webm', '.mov', '.avi', '.mkv', '.flv'],
+    allowedExts: ['.mp4', '.webm', '.mov', '.avi', '.mkv', '.flv', '.m4v'],
     defaultDir: 'videos'
   },
   DOCUMENT: {
@@ -69,7 +65,7 @@ export const UPLOAD_TYPES = {
   },
   MEDIA_LIBRARY: {
     name: 'media-library',
-    allowedExts: ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.mp4', '.webm', '.mov', '.mkv', '.avi', '.flv'],
+    allowedExts: ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.bmp', '.mp4', '.webm', '.mov', '.mkv', '.avi', '.flv', '.m4v', '.srt', '.vtt', '.ass'],
     defaultDir: 'media'
   },
   BANNER: {
@@ -99,7 +95,7 @@ export interface UploadedFileInfo {
 }
 
 export const ensureUploadDir = (dirPath: string) => {
-  const fullPath = path.join(UPLOADS_ROOT, dirPath);
+  const fullPath = path.join(getUploadsRoot(), dirPath);
   if (!fs.existsSync(fullPath)) {
     fs.mkdirSync(fullPath, { recursive: true });
   }
@@ -148,7 +144,8 @@ export const saveFileFromPart = async (
   const typeConfig = UPLOAD_TYPES[uploadType];
   const targetDir = customDir || typeConfig.defaultDir;
 
-  if (!validateFileType(part.filename, uploadType)) {
+  if (!part.filename || !validateFileType(part.filename, uploadType)) {
+    part.file?.resume();
     throw new Error(
       `Invalid file type for ${typeConfig.name}. Allowed types: ${typeConfig.allowedExts.join(', ')}`
     );
@@ -170,14 +167,20 @@ export const saveFileFromPart = async (
   const fileName = generateUniqueFileName(part.filename);
   ensureUploadDir(targetDir);
   const relativeFilePath = path.join(targetDir, fileName);
-  const fullFilePath = path.join(UPLOADS_ROOT, relativeFilePath);
+  const fullFilePath = path.join(getUploadsRoot(), relativeFilePath);
 
-  return new Promise(async (resolve, reject) => {
-    const writeStream = fs.createWriteStream(fullFilePath);
-    part.file.pipe(writeStream);
+  if (!part.file) {
+    throw new Error('Upload did not include a file stream');
+  }
 
-    writeStream.on('finish', async () => {
+  await pipeline(part.file, fs.createWriteStream(fullFilePath));
+
+  try {
       const stats = fs.statSync(fullFilePath);
+      if (!stats.size) {
+        fs.unlinkSync(fullFilePath);
+        throw new Error('Uploaded file is empty');
+      }
 
       const computeFileHash = (filePath: string): Promise<string> => {
         return new Promise((res, rej) => {
@@ -191,12 +194,22 @@ export const saveFileFromPart = async (
 
       const contentHash = await computeFileHash(fullFilePath).catch(() => '');
 
-      const existingFile = await MediaFileModel.findOne({
-        $or: [
-          { contentHash },
-          { name: part.filename, fileSize: stats.size }
-        ]
-      });
+      const duplicateClauses: Record<string, unknown>[] = [];
+      if (contentHash) duplicateClauses.push({ contentHash });
+      if (part.filename && stats.size) duplicateClauses.push({ name: part.filename, fileSize: stats.size });
+
+      let existingFile = duplicateClauses.length
+        ? await MediaFileModel.findOne({ $or: duplicateClauses })
+        : null;
+
+      if (existingFile) {
+        const storedPath = existingFile.filePath || '';
+        const pointsAtUploads = storedPath.includes('/uploads/') || storedPath.startsWith('uploads/');
+        if (pointsAtUploads || existingFile.storageType === 'local' || !existingFile.storageType) {
+          const local = resolveUploadPath(storedPath || existingFile.url);
+          if (!local || !fs.existsSync(local)) existingFile = null;
+        }
+      }
 
       if (existingFile) {
         fs.unlinkSync(fullFilePath);
@@ -218,7 +231,7 @@ export const saveFileFromPart = async (
           await existingFile.save().catch(err => console.error("Error updating existing local file metadata:", err));
         }
 
-        return resolve({
+        return {
           originalName: existingFile.name,
           fileName: path.basename(existingFile.filePath || existingFile.url),
           filePath: existingFile.filePath || existingFile.url,
@@ -228,7 +241,7 @@ export const saveFileFromPart = async (
           uploadType,
           storageType: existingFile.storageType as 'local' | 's3' | 'digitalocean',
           s3Key: existingFile.s3Key,
-        });
+        };
       }
 
       const protocol = request.protocol;
@@ -254,23 +267,13 @@ export const saveFileFromPart = async (
         try {
           const s3Key = relativeFilePath.replace(/\\/g, '/');
           const fileBuffer = fs.readFileSync(fullFilePath);
-          let cloudUrl = '';
-          
           if (doActive) {
-            cloudUrl = await uploadToDO(s3Key, fileBuffer, fileInfo.mimeType);
-            fileInfo.storageType = 'digitalocean';
+            await uploadToDO(s3Key, fileBuffer, fileInfo.mimeType);
           } else {
-            cloudUrl = await uploadToS3(s3Key, fileBuffer, fileInfo.mimeType);
-            fileInfo.storageType = 's3';
+            await uploadToS3(s3Key, fileBuffer, fileInfo.mimeType);
           }
-          
-          fileInfo.url = cloudUrl;
+          // The served copy stays on disk. `filePath` is what the admin saves.
           fileInfo.s3Key = s3Key;
-          
-          // Cleanup local file since we pushed it to Cloud Storage
-          if (fs.existsSync(fullFilePath)) {
-            fs.unlinkSync(fullFilePath);
-          }
         } catch (err) {
           logger.error({ err, fileName: part.filename }, 'Failed to upload non-video file to Cloud Storage. Falling back to local storage.');
         }
@@ -304,19 +307,38 @@ export const saveFileFromPart = async (
         }
       }
 
-      resolve(fileInfo);
-    });
-
-    writeStream.on('error', reject);
-  });
+      return fileInfo;
+  } catch (error) {
+    if (fs.existsSync(fullFilePath)) {
+      fs.unlinkSync(fullFilePath);
+    }
+    throw error;
+  }
 };
 
-export const deleteUploadedFile = async (relativeFilePath: string, storageType?: 'local' | 's3') => {
+export const deleteUploadedFile = async (
+  relativeFilePath: string,
+  storageType?: 'local' | 's3' | 'digitalocean'
+) => {
   if (!relativeFilePath) return;
 
-  const fullPath = path.join(UPLOADS_ROOT, relativeFilePath.replace(/^\/*uploads\//, '').replace(/^\/+/, ''));
-  if (fs.existsSync(fullPath)) {
+  const fullPath = resolveUploadPath(relativeFilePath);
+  if (fullPath && fs.existsSync(fullPath)) {
     fs.unlinkSync(fullPath);
+  }
+
+  if (storageType === 's3' || storageType === 'digitalocean') {
+    const key = relativeFilePath.replace(/^https?:\/\/[^/]+\//, '').replace(/^\/+/, '');
+    try {
+      if (storageType === 'digitalocean') {
+        const { deleteFromDO } = await import('./digitalocean');
+        await deleteFromDO(key);
+      } else {
+        await deleteFromS3(key);
+      }
+    } catch (err) {
+      logger.warn({ err, key }, 'Failed to delete remote upload');
+    }
   }
 };
 

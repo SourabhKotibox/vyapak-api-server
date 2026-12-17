@@ -4,14 +4,9 @@ import { MediaFileModel } from '../models/MediaFile';
 import { Types } from 'mongoose';
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import { logger } from '../lib/logger';
 import uploadHandler from '../lib/uploadHandler';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const uploadsRoot = path.join(__dirname, '../../uploads');
-const mediaUploadDir = path.join(uploadsRoot, 'media');
+import { getUploadsRoot } from '../lib/paths';
 
 // Utility functions
 const ensureDir = (dir: string) => {
@@ -162,7 +157,7 @@ export const deleteFolder = async (request: FastifyRequest, reply: FastifyReply)
     await MediaFolderModel.findByIdAndDelete(id);
 
     // Delete folder from disk
-    const folderPath = path.join(mediaUploadDir, id);
+    const folderPath = path.join(getUploadsRoot(), 'media', id);
     if (fs.existsSync(folderPath)) {
       fs.rmSync(folderPath, { recursive: true, force: true });
     }

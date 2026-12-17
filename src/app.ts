@@ -4,13 +4,9 @@ import fastifyJwt from '@fastify/jwt';
 import fastifyMultipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import fastifyCompress from '@fastify/compress';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import router from './routes';
 import { requestContext } from './lib/context';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { getUploadsRoot } from './lib/paths';
 
 const fastify = Fastify({
   logger: true,
@@ -88,7 +84,7 @@ fastify.register(fastifyMultipart as any, {
 
 // Register Static file serving
 fastify.register(fastifyStatic, {
-  root: path.join(__dirname, '../uploads'),
+  root: getUploadsRoot(),
   prefix: '/uploads/'
 });
 

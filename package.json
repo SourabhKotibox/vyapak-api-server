@@ -8,6 +8,7 @@
     "build": "node ./build.mjs",
     "start": "node --enable-source-maps ./dist/index.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test src/lib/*.test.ts",
     "seed": "tsx src/seed-run.ts",
     "seed-admin": "tsx create-admin.ts"
   },

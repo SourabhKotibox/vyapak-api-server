@@ -44,10 +44,18 @@ export const checkUserPermission = async (
     return { allowed: true, user };
   }
 
-  // Check specific action permission
+  // mediaLibrary is stored as canUpload, not canCreate/canEdit.
+  const effectiveAction =
+    moduleName === 'mediaLibrary' && (action === 'canCreate' || action === 'canEdit')
+      ? 'canUpload'
+      : action;
+
   const modulePermissions = (user.modulePermissions as any)?.[moduleName];
-  if (!modulePermissions || !modulePermissions[action]) {
-    return { allowed: false, error: `Forbidden — Insufficient permissions for ${moduleName}.${action}`, statusCode: 403 };
+  const allowedByAction = !!modulePermissions?.[effectiveAction];
+  const allowedByUploadAlias =
+    moduleName === 'mediaLibrary' && (action === 'canUpload' || effectiveAction === 'canUpload') && !!modulePermissions?.canUpload;
+  if (!modulePermissions || (!allowedByAction && !allowedByUploadAlias)) {
+    return { allowed: false, error: `Forbidden — Insufficient permissions for ${moduleName}.${effectiveAction}`, statusCode: 403 };
   }
 
   return { allowed: true, user };

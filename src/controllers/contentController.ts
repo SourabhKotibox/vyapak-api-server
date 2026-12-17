@@ -6,6 +6,10 @@ import { Types } from 'mongoose';
 import { logger } from '../lib/logger';
 import { createEpisodeSlices } from './categoryController';
 import { toLocalUploadPath } from '../services/videoProcessor';
+import { contentFromShowFields, sanitizeContentPayload } from '../lib/contentPayload';
+import { sendControllerError } from '../lib/httpErrors';
+import { getUploadsRoot } from '../lib/paths';
+import uploadHandler from '../lib/uploadHandler';
 
 const syncSections = async (contentIdStr: string, sections: string[] | undefined) => {
   await SectionModel.updateMany(
@@ -130,31 +134,120 @@ export const getContentById = async (request: FastifyRequest, reply: FastifyRepl
   }
 };
 
+const readShowMultipart = async (request: FastifyRequest) => {
+  const fields: Record<string, string> = {};
+  let videoPath = '';
+
+  for await (const part of (request as any).parts()) {
+    if (part.type === 'file') {
+      if ((part.fieldname === 'videoFile' || part.fieldname === 'video') && part.filename) {
+        const saved = await uploadHandler.saveFileFromPart(part, request, 'VIDEO', 'videos', {
+          trackInMediaLibrary: true,
+          source: 'series',
+          contentType: 'series',
+        });
+        videoPath = saved.filePath;
+      } else if (part.file) {
+        part.file.resume();
+      }
+    } else if (part.type === 'field') {
+      fields[part.fieldname] = part.value == null ? '' : String(part.value);
+    }
+  }
+
+  return { fields, videoPath };
+};
+
 export const createContent = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
-    const body = request.body as any;
+    const contentTypeHeader = String(request.headers['content-type'] || '');
+    let body: Record<string, unknown>;
+    let uploadedVideoPath = '';
+    let reelDurationMinutes = 3.5;
+    let totalDurationMinutes: number | undefined;
+    let freeEpisodeCount: number | undefined;
+    let lockEpisodes = true;
+    let videoUrl = '';
 
-    // Default to drama/series for short dramas
-    if (!body.type) body.type = 'series';
-    if (!body.contentType) body.contentType = 'drama';
+    if (contentTypeHeader.includes('multipart/form-data')) {
+      const parsed = await readShowMultipart(request);
+      body = contentFromShowFields(parsed.fields);
+      uploadedVideoPath = parsed.videoPath;
+      videoUrl = parsed.fields.videoUrl || '';
+      const reel = Number(parsed.fields.reelDurationMinutes);
+      if (Number.isFinite(reel) && reel > 0) reelDurationMinutes = reel;
+      const total = Number(parsed.fields.totalDurationMinutes);
+      if (Number.isFinite(total) && total > 0) totalDurationMinutes = total;
+      const freeCount = Number(parsed.fields.freeEpisodeCount);
+      if (Number.isFinite(freeCount)) freeEpisodeCount = freeCount;
+      if (parsed.fields.lockEpisodes === 'false') lockEpisodes = false;
+    } else {
+      body = sanitizeContentPayload(request.body, 'create');
+    }
+
+    if (!body.title) {
+      return reply.status(400).send({ success: false, error: 'Title is required' });
+    }
+
+    const sourceVideoUrl = uploadedVideoPath || videoUrl;
+    if (sourceVideoUrl) {
+      body.status = 'processing';
+    }
 
     const content = await ContentModel.create(body);
-    await syncSections(content._id.toString(), body.sections);
+    await syncSections(content._id.toString(), body.sections as string[] | undefined);
+
+    let episodes: any[] = [];
+    if (sourceVideoUrl) {
+      const sourceVideoPath = toLocalUploadPath(sourceVideoUrl);
+      if (sourceVideoPath) {
+        episodes = await createEpisodeSlices({
+          contentId: content._id as Types.ObjectId,
+          sourceVideoUrl,
+          sourceVideoPath,
+          reelDurationMinutes,
+          totalDurationMinutes,
+          freeEpisodeCount,
+          lockEpisodes,
+          seasonNumber: 1,
+        });
+      } else if (/^https?:\/\//i.test(sourceVideoUrl)) {
+        const episode = await EpisodeModel.create({
+          contentId: content._id,
+          season: 1,
+          episode: 1,
+          title: `${String(body.title)} - Episode 1`,
+          sourceVideoUrl,
+          hlsUrl: sourceVideoUrl,
+          processingStatus: 'ready',
+          isFree: freeEpisodeCount !== 0,
+          isLocked: lockEpisodes && freeEpisodeCount === 0,
+        });
+        episodes = [episode];
+      }
+    }
 
     return reply.status(201).send({
       success: true,
-      data: { ...content.toObject(), id: content._id?.toString() },
+      data: {
+        ...content.toObject(),
+        id: content._id?.toString(),
+        episodes: episodes.map((episode) => ({
+          ...episode.toObject(),
+          id: episode._id?.toString(),
+        })),
+      },
     });
   } catch (error: any) {
     logger.error({ error }, 'Error creating content');
-    return reply.status(500).send({ success: false, error: error.message });
+    return sendControllerError(reply, error, 'Error creating content');
   }
 };
 
 export const updateContent = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
     const { id } = request.params as { id: string };
-    const body = request.body as any;
+    const body = sanitizeContentPayload(request.body, 'update');
 
     const content = await ContentModel.findByIdAndUpdate(
       id,
@@ -167,7 +260,7 @@ export const updateContent = async (request: FastifyRequest, reply: FastifyReply
     }
     
     if (body.sections !== undefined) {
-      await syncSections(id, body.sections);
+      await syncSections(id, body.sections as string[]);
     }
 
     return reply.send({
@@ -176,7 +269,7 @@ export const updateContent = async (request: FastifyRequest, reply: FastifyReply
     });
   } catch (error: any) {
     logger.error({ error }, 'Error updating content');
-    return reply.status(500).send({ success: false, error: error.message });
+    return sendControllerError(reply, error, 'Error updating content');
   }
 };
 
@@ -271,10 +364,7 @@ export const appendContentVideo = async (request: FastifyRequest, reply: Fastify
         // Save file to a temp path for processing
         const { writeFile } = await import('fs/promises');
         const { join } = await import('path');
-        const { fileURLToPath } = await import('url');
-        const __filename = fileURLToPath(import.meta.url);
-        const __dirname = (await import('path')).dirname(__filename);
-        const uploadsDir = join(__dirname, '../../uploads/videos');
+        const uploadsDir = join(getUploadsRoot(), 'videos');
         const { mkdirSync } = await import('fs');
         mkdirSync(uploadsDir, { recursive: true });
         const filename = `${Date.now()}_${part.filename}`;
