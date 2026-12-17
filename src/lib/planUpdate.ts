@@ -1,3 +1,5 @@
+import { normalizePlanInterval, readIncomingDuration } from './planInterval';
+
 export function parseBoolean(value: unknown): boolean | undefined {
   if (value === undefined || value === null || value === '') return undefined;
   if (typeof value === 'boolean') return value;
@@ -27,7 +29,7 @@ export interface PlanUpdateResult {
  */
 export function buildSubscriptionPlanUpdate(
   body: any,
-  existing: { name?: string; price?: number; discount?: number } | null | undefined
+  existing: { name?: string; price?: number; discount?: number; duration?: string; durationValue?: number } | null | undefined
 ): PlanUpdateResult {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return { error: 'Request body is required', updateData: {} };
@@ -40,17 +42,17 @@ export function buildSubscriptionPlanUpdate(
     if (!name) return { error: 'Plan name is required', updateData: {} };
     updateData.name = name;
   }
-  if (body.duration !== undefined) {
-    const duration = String(body.duration).trim();
-    if (!duration) return { error: 'Duration is required', updateData: {} };
-    updateData.duration = duration;
-  }
   if (body.description !== undefined) updateData.description = String(body.description ?? '');
 
-  if (body.durationValue !== undefined) {
-    const n = finiteNumber(body.durationValue);
-    if (n === undefined || n < 1) return { error: 'Duration value must be a number of at least 1', updateData: {} };
-    updateData.durationValue = Math.round(n);
+  const incomingDuration = readIncomingDuration(body);
+  if (incomingDuration !== undefined || body.durationValue !== undefined) {
+    const normalized = normalizePlanInterval(
+      incomingDuration !== undefined ? incomingDuration : existing?.duration,
+      body.durationValue !== undefined ? body.durationValue : existing?.durationValue
+    );
+    if (!normalized.ok) return { error: normalized.error || 'Invalid duration', updateData: {} };
+    updateData.duration = normalized.duration;
+    updateData.durationValue = normalized.durationValue;
   }
   if (body.level !== undefined) {
     const n = finiteNumber(body.level);

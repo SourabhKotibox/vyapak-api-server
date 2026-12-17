@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import { webRequestDownload, webGetDownloads, webDeleteDownload } from '../controllers/webDownloadController';
 import { SubscriptionPlanModel } from '../models/SubscriptionPlan';
 import { SettingsModel } from '../models/Settings';
+import { presentPlan } from '../lib/planInterval';
 
 const webDownloadRoutes: FastifyPluginAsync = async (fastify) => {
   // Public: list active subscription plans — no auth required
@@ -16,16 +17,8 @@ const webDownloadRoutes: FastifyPluginAsync = async (fastify) => {
 
       return reply.send({
         success: true,
-        data: plans.map((plan) => ({
-          id: plan._id,
-          name: plan.name,
-          duration: plan.duration,
-          durationValue: plan.durationValue,
-          price: plan.price,
-          discount: plan.discount,
-          totalPrice: plan.totalPrice,
-          description: plan.description,
-          level: plan.level,
+        data: plans.map((plan) => presentPlan(plan, {
+          currencyCode: settings?.currencyCode || 'INR',
           currencySymbol,
         })),
       });

@@ -2,6 +2,7 @@ import type { FastifyRequest, FastifyReply } from 'fastify';
 import { SubscriptionModel } from '../models/Subscription';
 import { SubscriptionPlanModel } from '../models/SubscriptionPlan';
 import { UserModel } from '../models/User';
+import { addPlanInterval, formatPlanDurationLabel, normalizePlanInterval } from '../lib/planInterval';
 
 const roundCurrency = (value: number) => Math.round(value * 100) / 100;
 
@@ -15,36 +16,6 @@ const formatDate = (value: Date | string) => {
   return date.toISOString().split('T')[0];
 };
 
-const formatDurationLabel = (duration: string, durationValue: number) => {
-  if (!duration) return '';
-  if (/\d/.test(duration)) return duration;
-  if (durationValue <= 1) return `${durationValue} ${duration}`;
-  return `${durationValue} ${duration.endsWith('s') ? duration : `${duration}s`}`;
-};
-
-const addDuration = (start: Date, duration: string, durationValue: number) => {
-  const end = new Date(start);
-  const normalized = duration.toLowerCase();
-
-  if (normalized.includes('day')) {
-    end.setDate(end.getDate() + durationValue);
-    return end;
-  }
-
-  if (normalized.includes('week')) {
-    end.setDate(end.getDate() + durationValue * 7);
-    return end;
-  }
-
-  if (normalized.includes('year')) {
-    end.setFullYear(end.getFullYear() + durationValue);
-    return end;
-  }
-
-  end.setMonth(end.getMonth() + durationValue);
-  return end;
-};
-
 const serializeSubscription = (subscription: any) => {
   const user = subscription.userId && typeof subscription.userId === 'object' ? subscription.userId : null;
   const plan = subscription.planId && typeof subscription.planId === 'object' ? subscription.planId : null;
@@ -56,9 +27,17 @@ const serializeSubscription = (subscription: any) => {
     userEmail: user?.email || '',
     planId: plan?._id ? String(plan._id) : String(subscription.planId || ''),
     plan: subscription.plan,
-    duration: subscription.duration,
-    durationValue: subscription.durationValue || 1,
-    durationLabel: formatDurationLabel(subscription.duration, subscription.durationValue || 1),
+    ...(() => {
+      const interval = normalizePlanInterval(subscription.duration, subscription.durationValue || 1);
+      const duration = interval.ok ? interval.duration : subscription.duration;
+      const durationValue = interval.ok ? interval.durationValue : (subscription.durationValue || 1);
+      return {
+        duration,
+        durationValue,
+        interval: duration,
+        durationLabel: formatPlanDurationLabel(duration, durationValue),
+      };
+    })(),
     paymentMethod: subscription.paymentMethod,
     startDate: formatDate(subscription.startDate),
     endDate: formatDate(subscription.endDate),
@@ -81,16 +60,20 @@ const buildSubscriptionPayload = async (body: Record<string, any>, existing?: an
     throw new Error('Plan not found');
   }
 
-  const duration = body.duration || plan?.duration || existing?.duration || 'Month';
-  const durationValue = Math.max(
-    1,
-    Math.trunc(toNumber(body.durationValue, plan?.durationValue || existing?.durationValue || 1))
+  const interval = normalizePlanInterval(
+    body.duration || plan?.duration || existing?.duration || 'Month',
+    body.durationValue ?? plan?.durationValue ?? existing?.durationValue ?? 1
   );
+  if (!interval.ok) {
+    throw new Error(interval.error || 'Invalid billing interval');
+  }
+  const duration = interval.duration;
+  const durationValue = interval.durationValue;
 
   const startDate = new Date(body.startDate || body.paymentDate || existing?.startDate || new Date());
   const endDate = body.endDate
     ? new Date(body.endDate)
-    : addDuration(startDate, duration, durationValue);
+    : addPlanInterval(startDate, duration, durationValue);
 
   // The actual base price of the plan
   const price = roundCurrency(toNumber(body.price ?? body.amount, plan?.price ?? existing?.price ?? 0));
