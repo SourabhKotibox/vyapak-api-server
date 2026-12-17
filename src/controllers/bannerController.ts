@@ -9,6 +9,7 @@ import { ContentModel } from '../models/Content';
 import { EpisodeModel } from '../models/Episode';
 import { MovieModel } from '../models/Movie';
 import uploadHandler from '../lib/uploadHandler';
+import { parseBoolean } from '../lib/planUpdate';
 import { isS3Configured, getS3PublicUrl } from '../lib/s3';
 import { processEpisodesInBackground } from '../services/videoProcessor';
 
@@ -936,11 +937,22 @@ export const bulkDeleteBanners = async (request: FastifyRequest, reply: FastifyR
 export const updateEpisodeLock = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
     const { episodeId } = request.params as { episodeId: string };
-    const body = request.body as { isLocked?: boolean; isFree?: boolean };
-    const isLocked = body.isLocked ?? !body.isFree;
+    const body = (request.body ?? {}) as { isLocked?: unknown; isFree?: unknown };
+    // Admin sends { isLocked: boolean } from the episode list and short-drama list.
+    // Some callers send { isFree } instead. A string "false" must stay unlocked.
+    let isLocked: boolean | undefined;
+    if (body.isLocked !== undefined && body.isLocked !== null) {
+      isLocked = parseBoolean(body.isLocked);
+    } else if (body.isFree !== undefined && body.isFree !== null) {
+      const isFree = parseBoolean(body.isFree);
+      if (isFree !== undefined) isLocked = !isFree;
+    }
+    if (isLocked === undefined) {
+      return reply.status(400).send({ success: false, error: 'isLocked is required' });
+    }
     const episode = await EpisodeModel.findByIdAndUpdate(
       episodeId,
-      { isLocked, isFree: !isLocked },
+      { $set: { isLocked, isFree: !isLocked } },
       { returnDocument: 'after' }
     ).lean();
 

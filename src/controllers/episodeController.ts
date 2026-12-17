@@ -215,28 +215,6 @@ export const deleteEpisode = async (request: FastifyRequest, reply: FastifyReply
   }
 };
 
-export const toggleEpisodeLock = async (request: FastifyRequest, reply: FastifyReply) => {
-  try {
-    const { id } = request.params as { id: string };
-    const { isLocked } = request.body as { isLocked: boolean };
-
-    const episode = await EpisodeModel.findByIdAndUpdate(
-      id,
-      { $set: { isLocked } },
-      { returnDocument: 'after' }
-    ).lean();
-
-    if (!episode) {
-      return reply.status(404).send({ success: false, error: 'Episode not found' });
-    }
-
-    return reply.send({ success: true, data: { ...episode, id: episode._id?.toString() } });
-  } catch (error: any) {
-    logger.error({ error }, 'Error toggling episode lock');
-    return reply.status(500).send({ success: false, error: error.message });
-  }
-};
-
 export const getSeasons = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
     const query = request.query as {
