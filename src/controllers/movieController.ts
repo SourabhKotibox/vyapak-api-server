@@ -3,6 +3,9 @@ import { MovieModel } from '../models/Movie';
 import { SectionModel } from '../models/Section';
 import { logger } from '../lib/logger';
 import { sendApprovalEmail, sendRejectionEmail } from '../lib/email';
+import { sanitizeMoviePayload } from '../lib/contentPayload';
+import { movieNeedsTranscode } from '../lib/episodeVideo';
+import { sendControllerError } from '../lib/httpErrors';
 
 const syncSections = async (contentIdStr: string, sections: string[] | undefined) => {
   await SectionModel.updateMany(
@@ -137,19 +140,22 @@ export const getMovieById = async (request: FastifyRequest, reply: FastifyReply)
 // Create new movie
 export const createMovie = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
-    const body = request.body as any;
+    const body = sanitizeMoviePayload(request.body, 'create');
 
-    // Check if the uploaded video is a raw MP4 or local media file
-    const isLocalPath = body.hlsUrl && !body.hlsUrl.startsWith('http://') && !body.hlsUrl.startsWith('https://');
-    const isRawLocalVideo = isLocalPath && !body.hlsUrl.endsWith('.m3u8');
+    if (!body.title) {
+      return reply.status(400).send({ success: false, error: 'Title is required' });
+    }
+
+    const isRawLocalVideo = movieNeedsTranscode(body.hlsUrl);
     if (isRawLocalVideo) {
       body.processingStatus = 'queued';
+      if (!body.videoUrl) body.videoUrl = body.hlsUrl;
     } else {
       body.processingStatus = 'ready';
     }
 
     const movie = await MovieModel.create(body);
-    await syncSections(movie._id.toString(), body.sections);
+    await syncSections(movie._id.toString(), body.sections as string[] | undefined);
 
     // Trigger push notification to all users
     try {
@@ -171,7 +177,7 @@ export const createMovie = async (request: FastifyRequest, reply: FastifyReply) 
 
     if (isRawLocalVideo) {
       import('../services/videoProcessor').then(({ processMovieInBackground }) => {
-        processMovieInBackground(movie._id, body.hlsUrl);
+        processMovieInBackground(movie._id, String(body.hlsUrl));
       });
     }
 
@@ -184,7 +190,7 @@ export const createMovie = async (request: FastifyRequest, reply: FastifyReply) 
     });
   } catch (error: any) {
     logger.error({ error }, 'Error creating movie');
-    return reply.status(500).send({ success: false, error: error.message });
+    return sendControllerError(reply, error, 'Error creating movie');
   }
 };
 
@@ -192,18 +198,17 @@ export const createMovie = async (request: FastifyRequest, reply: FastifyReply) 
 export const updateMovie = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
     const { id } = request.params as { id: string };
-    const body = request.body as any;
+    const body = sanitizeMoviePayload(request.body, 'update');
 
     const existingMovie = await MovieModel.findById(id).lean();
     if (!existingMovie) {
       return reply.status(404).send({ success: false, error: 'Movie not found' });
     }
 
-    // Check if the hlsUrl has changed to a new raw MP4
-    const isLocalPath = body.hlsUrl && !body.hlsUrl.startsWith('http://') && !body.hlsUrl.startsWith('https://');
-    const isRawLocalVideo = isLocalPath && !body.hlsUrl.endsWith('.m3u8') && body.hlsUrl !== (existingMovie as any).hlsUrl;
+    const isRawLocalVideo = movieNeedsTranscode(body.hlsUrl) && body.hlsUrl !== (existingMovie as any).hlsUrl;
     if (isRawLocalVideo) {
       body.processingStatus = 'queued';
+      if (!body.videoUrl) body.videoUrl = body.hlsUrl;
     } else if (body.hlsUrl) {
       body.processingStatus = 'ready';
     }
@@ -219,12 +224,12 @@ export const updateMovie = async (request: FastifyRequest, reply: FastifyReply) 
     }
 
     if (body.sections !== undefined) {
-      await syncSections(id, body.sections);
+      await syncSections(id, body.sections as string[]);
     }
 
     if (isRawLocalVideo) {
       import('../services/videoProcessor').then(({ processMovieInBackground }) => {
-        processMovieInBackground(movie._id, body.hlsUrl);
+        processMovieInBackground(movie._id, String(body.hlsUrl));
       });
     }
 
@@ -256,7 +261,7 @@ export const updateMovie = async (request: FastifyRequest, reply: FastifyReply) 
     });
   } catch (error: any) {
     logger.error({ error }, 'Error updating movie');
-    return reply.status(500).send({ success: false, error: error.message });
+    return sendControllerError(reply, error, 'Error updating movie');
   }
 };
 

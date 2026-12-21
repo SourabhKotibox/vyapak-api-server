@@ -3,19 +3,9 @@ import ffmpegInstaller from '@ffmpeg-installer/ffmpeg';
 import ffprobeInstaller from '@ffprobe-installer/ffprobe';
 import path from 'path';
 import fs from 'fs';
-import { fileURLToPath } from 'url';
 import { MediaFileModel, IHlsQuality } from '../models/MediaFile';
 import { logger } from './logger';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const UPLOADS_ROOT = path.join(__dirname, '../../uploads');
-const TEMP_DIR = path.join(UPLOADS_ROOT, 'temp');
-
-// Ensure temp directory exists
-if (!fs.existsSync(TEMP_DIR)) {
-  fs.mkdirSync(TEMP_DIR, { recursive: true });
-}
+import { getUploadsRoot } from './paths';
 
 ffmpeg.setFfmpegPath(ffmpegInstaller.path);
 ffmpeg.setFfprobePath(ffprobeInstaller.path);
@@ -80,7 +70,7 @@ export const transcodeToHls = async (
     }
 
     // Create output directory
-    const hlsOutputDir = path.join(UPLOADS_ROOT, 'hls', mediaFile._id.toString());
+    const hlsOutputDir = path.join(getUploadsRoot(), 'hls', mediaFile._id.toString());
     if (!fs.existsSync(hlsOutputDir)) {
       fs.mkdirSync(hlsOutputDir, { recursive: true });
     }
@@ -162,62 +152,23 @@ export const transcodeToHls = async (
     let masterPlaylistPathRecord = `/uploads/${relativeMasterPlaylistPath}`;
 
     // --- Cloud Storage Integration ---
-    const { isS3Configured, uploadHlsFolderToS3, getHlsPublicBaseUrl } = await import('./s3');
-    const { isDOConfigured, uploadHlsFolderToDO, getDOHlsPublicBaseUrl } = await import('./digitalocean');
+    const { isS3Configured, uploadHlsFolderToS3 } = await import('./s3');
+    const { isDOConfigured, uploadHlsFolderToDO } = await import('./digitalocean');
     
     const s3Active = await isS3Configured();
     const doActive = await isDOConfigured();
-    
+
     if (s3Active || doActive) {
       const cloudPrefix = `media-library/hls/${mediaFile._id.toString()}`;
       try {
-        let cloudBaseUrl = '';
         if (doActive) {
           await uploadHlsFolderToDO(hlsOutputDir, cloudPrefix);
-          cloudBaseUrl = await getDOHlsPublicBaseUrl();
         } else {
           await uploadHlsFolderToS3(hlsOutputDir, cloudPrefix);
-          cloudBaseUrl = await getHlsPublicBaseUrl();
         }
-        
-        masterPlaylistUrl = `${cloudBaseUrl}/${cloudPrefix}/index.m3u8`;
-        masterPlaylistPathRecord = `${cloudBaseUrl}/${cloudPrefix}/index.m3u8`;
-        
-        // Update quality URLs to point to Cloud Storage
-        qualities.forEach(q => {
-          q.url = `${cloudBaseUrl}/${cloudPrefix}/${q.quality}/index.m3u8`;
-          q.filePath = `${cloudBaseUrl}/${cloudPrefix}/${q.quality}/index.m3u8`;
-        });
-        
-        // Cleanup local HLS directory
-        fs.rmSync(hlsOutputDir, { recursive: true, force: true });
-        
-        // Upload original video to Cloud and cleanup local
-        if (fs.existsSync(inputFilePath)) {
-          try {
-            const fileBuffer = fs.readFileSync(inputFilePath);
-            const fileName = path.basename(inputFilePath);
-            const cloudKey = `media/${fileName}`;
-            let cloudUrl = '';
-            
-            if (doActive) {
-              const { uploadToDO } = await import('./digitalocean');
-              cloudUrl = await uploadToDO(cloudKey, fileBuffer, 'video/mp4');
-              mediaFile.storageType = 'digitalocean';
-            } else {
-              const { uploadToS3 } = await import('./s3');
-              cloudUrl = await uploadToS3(cloudKey, fileBuffer, 'video/mp4');
-              mediaFile.storageType = 's3';
-            }
-            
-            mediaFile.url = cloudUrl;
-            mediaFile.filePath = cloudUrl;
-            mediaFile.s3Key = cloudKey;
-            fs.unlinkSync(inputFilePath);
-          } catch (origUploadErr) {
-            logger.error({ origUploadErr }, 'Failed to upload original video to Cloud Storage. Left local.');
-          }
-        }
+        // Keep local playlists. Replacing filePath with a cloud URL and deleting
+        // the file made admin previews and nginx /uploads 404.
+        mediaFile.s3Key = cloudPrefix;
       } catch (uploadErr) {
         logger.error({ uploadErr }, 'Failed to upload HLS to Cloud Storage. Kept local files.');
       }

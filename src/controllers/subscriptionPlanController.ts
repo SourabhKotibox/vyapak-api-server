@@ -1,5 +1,18 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { SubscriptionPlanModel } from '../models/SubscriptionPlan';
+import { PlanLimitModel } from '../models/PlanLimit';
+import { SettingsModel } from '../models/Settings';
+import { buildSubscriptionPlanUpdate, parseBoolean } from '../lib/planUpdate';
+import { normalizePlanInterval, presentPlan } from '../lib/planInterval';
+import { sendControllerError } from '../lib/httpErrors';
+
+const loadCurrency = async () => {
+  const settings = await SettingsModel.findOne().select('currencyCode currencySymbol').lean();
+  return {
+    currencyCode: settings?.currencyCode || 'INR',
+    currencySymbol: settings?.currencySymbol || '₹',
+  };
+};
 
 export const listSubscriptionPlans = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
@@ -10,31 +23,19 @@ export const listSubscriptionPlans = async (request: FastifyRequest, reply: Fast
     const page = Math.max(1, parseInt(query.page || '1', 10));
     const limit = Math.min(100, Math.max(1, parseInt(query.limit || '20', 10)));
 
-    const [plans, total] = await Promise.all([
+    const [plans, total, currency] = await Promise.all([
       SubscriptionPlanModel.find()
         .sort({ level: 1, createdAt: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
         .lean(),
       SubscriptionPlanModel.countDocuments(),
+      loadCurrency(),
     ]);
 
     return reply.send({
       success: true,
-      data: plans.map((plan) => ({
-        id: plan._id,
-        name: plan.name,
-        duration: plan.duration,
-        durationValue: plan.durationValue,
-        price: plan.price,
-        discount: plan.discount,
-        totalPrice: plan.totalPrice,
-        status: plan.status,
-        description: plan.description,
-        level: plan.level,
-        createdAt: plan.createdAt,
-        updatedAt: plan.updatedAt,
-      })),
+      data: plans.map((plan) => presentPlan(plan, currency)),
       pagination: {
         page,
         limit,
@@ -50,7 +51,10 @@ export const listSubscriptionPlans = async (request: FastifyRequest, reply: Fast
 export const getSubscriptionPlanById = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
     const { id } = request.params as { id: string };
-    const plan = await SubscriptionPlanModel.findById(id).lean();
+    const [plan, currency] = await Promise.all([
+      SubscriptionPlanModel.findById(id).lean(),
+      loadCurrency(),
+    ]);
 
     if (!plan) {
       return reply.status(404).send({ success: false, error: 'Plan not found' });
@@ -58,20 +62,7 @@ export const getSubscriptionPlanById = async (request: FastifyRequest, reply: Fa
 
     return reply.send({
       success: true,
-      data: {
-        id: plan._id,
-        name: plan.name,
-        duration: plan.duration,
-        durationValue: plan.durationValue,
-        price: plan.price,
-        discount: plan.discount,
-        totalPrice: plan.totalPrice,
-        status: plan.status,
-        description: plan.description,
-        level: plan.level,
-        createdAt: plan.createdAt,
-        updatedAt: plan.updatedAt,
-      },
+      data: presentPlan(plan, currency),
     });
   } catch (error: any) {
     return reply.status(500).send({ success: false, error: error.message });
@@ -81,46 +72,46 @@ export const getSubscriptionPlanById = async (request: FastifyRequest, reply: Fa
 export const createSubscriptionPlan = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
     const body = request.body as any;
-    const { name, duration, durationValue, price, discount, status, description, level } = body;
-
-    if (!name || !duration) {
+    const name = typeof body?.name === 'string' ? body.name.trim() : '';
+    const interval = normalizePlanInterval(
+      body?.duration ?? body?.interval ?? body?.billingInterval ?? body?.durationType ?? body?.period,
+      body?.durationValue
+    );
+    if (!name) {
       return reply.status(400).send({ success: false, error: 'Name and duration are required' });
     }
+    if (!interval.ok) {
+      return reply.status(400).send({ success: false, error: interval.error });
+    }
 
-    const numericPrice = parseFloat(price);
-    const numericDurationValue = parseInt(durationValue || '1', 10);
-    const numericLevel = parseInt(level || '1', 10);
-    const numericDiscount = Math.max(0, Math.min(100, parseFloat(discount || '0')));
+    const numericPrice = parseFloat(body?.price);
+    if (!Number.isFinite(numericPrice) || numericPrice < 0) {
+      return reply.status(400).send({ success: false, error: 'Price must be a number of at least 0' });
+    }
+    const numericLevel = parseInt(body?.level || '1', 10);
+    const numericDiscount = Math.max(0, Math.min(100, parseFloat(body?.discount || '0') || 0));
     const totalPrice = numericPrice * (1 - numericDiscount / 100);
+    const status = body?.status === undefined ? true : parseBoolean(body.status);
+    if (status === undefined) {
+      return reply.status(400).send({ success: false, error: 'Status must be true or false' });
+    }
 
     const plan = await SubscriptionPlanModel.create({
       name,
-      duration,
-      durationValue: numericDurationValue,
+      duration: interval.duration,
+      durationValue: interval.durationValue,
       price: numericPrice,
       discount: numericDiscount,
       totalPrice: Math.round(totalPrice * 100) / 100,
-      status: status !== undefined ? !!status : true,
-      description: description || '',
-      level: numericLevel,
+      status: name.toLowerCase() === 'free' ? true : status,
+      description: body?.description || '',
+      level: Number.isFinite(numericLevel) && numericLevel >= 1 ? numericLevel : 1,
     });
 
+    const currency = await loadCurrency();
     return reply.status(201).send({
       success: true,
-      data: {
-        id: plan._id,
-        name: plan.name,
-        duration: plan.duration,
-        durationValue: plan.durationValue,
-        price: plan.price,
-        discount: plan.discount,
-        totalPrice: plan.totalPrice,
-        status: plan.status,
-        description: plan.description,
-        level: plan.level,
-        createdAt: plan.createdAt,
-        updatedAt: plan.updatedAt,
-      },
+      data: presentPlan(plan, currency),
     });
   } catch (error: any) {
     return reply.status(500).send({ success: false, error: error.message });
@@ -130,36 +121,17 @@ export const createSubscriptionPlan = async (request: FastifyRequest, reply: Fas
 export const updateSubscriptionPlan = async (request: FastifyRequest, reply: FastifyReply) => {
   try {
     const { id } = request.params as { id: string };
-    const body = request.body as any;
-
     const existingPlan = await SubscriptionPlanModel.findById(id);
     if (!existingPlan) {
       return reply.status(404).send({ success: false, error: 'Plan not found' });
     }
 
-    const updateData: any = {};
-    if (body.name !== undefined) updateData.name = body.name;
-    if (body.duration !== undefined) updateData.duration = body.duration;
-    if (body.durationValue !== undefined) updateData.durationValue = parseInt(body.durationValue, 10);
-    if (body.price !== undefined) updateData.price = parseFloat(body.price);
-    if (body.discount !== undefined) updateData.discount = Math.max(0, Math.min(100, parseFloat(body.discount)));
-    if (body.status !== undefined) updateData.status = !!body.status;
-    if (body.description !== undefined) updateData.description = body.description;
-    if (body.level !== undefined) updateData.level = parseInt(body.level, 10);
-
-    // Enforce Free plan is always active
-    const finalName = updateData.name !== undefined ? updateData.name : existingPlan.name;
-    if ((finalName || '').toLowerCase() === 'free') {
-      updateData.status = true;
+    const { error, updateData } = buildSubscriptionPlanUpdate(request.body, existingPlan);
+    if (error) {
+      return reply.status(400).send({ success: false, error });
     }
-
-    // Recalculate totalPrice if price or discount changes
-    if (updateData.price !== undefined || updateData.discount !== undefined) {
-      const currentPrice = updateData.price !== undefined ? updateData.price : existingPlan?.price;
-      const currentDiscount = updateData.discount !== undefined ? updateData.discount : existingPlan?.discount;
-      if (currentPrice !== undefined && currentDiscount !== undefined) {
-        updateData.totalPrice = Math.round(currentPrice * (1 - currentDiscount / 100) * 100) / 100;
-      }
+    if (Object.keys(updateData).length === 0) {
+      return reply.status(400).send({ success: false, error: 'No plan fields to update' });
     }
 
     const plan = await SubscriptionPlanModel.findByIdAndUpdate(
@@ -172,25 +144,13 @@ export const updateSubscriptionPlan = async (request: FastifyRequest, reply: Fas
       return reply.status(404).send({ success: false, error: 'Plan not found' });
     }
 
+    const currency = await loadCurrency();
     return reply.send({
       success: true,
-      data: {
-        id: plan._id,
-        name: plan.name,
-        duration: plan.duration,
-        durationValue: plan.durationValue,
-        price: plan.price,
-        discount: plan.discount,
-        totalPrice: plan.totalPrice,
-        status: plan.status,
-        description: plan.description,
-        level: plan.level,
-        createdAt: plan.createdAt,
-        updatedAt: plan.updatedAt,
-      },
+      data: presentPlan(plan, currency),
     });
   } catch (error: any) {
-    return reply.status(500).send({ success: false, error: error.message });
+    return sendControllerError(reply, error, 'Error updating plan');
   }
 };
 
